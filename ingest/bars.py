@@ -9,6 +9,8 @@ Ported from reference/unredact/unredact/pipeline/detect_redactions.py
 * Instead of a pure aspect-ratio test (which rejects single-letter bars), we
   require a solid core: the component must survive a 5x5 erosion with at least
   30% of its pixels. Glyph strokes at 96 DPI are 1-3 px and never survive.
+  Bars are then measured on the 5x5-opened core, which cuts off touching glyph
+  ink; see detect_bars for the rescue of bars that attached ink hides.
 * Size limits: h >= 8 px, w >= 6 px (reference MIN_AREA 500 @300 DPI ~ 50 px
   @96 DPI; we use 60 px of ink).
 
@@ -32,6 +34,10 @@ MIN_INK = 60
 MIN_FILL = 0.7
 CORE_K = 5
 MIN_CORE_FRAC = 0.3
+# rescue of bars whose component fails the fill test (glyph ink attached)
+RESCUE_MIN_H = 7
+RESCUE_MIN_W = 12
+RESCUE_MAX_MEAN = 6.0
 
 
 @dataclass
@@ -115,9 +121,9 @@ def _edges(gray: np.ndarray, comp: np.ndarray, x: int, y: int, w: int, h: int, k
         i1, o1 = px(yy, c1), px(yy, c1 + 1)
         prof["left"].append([yy, c0, o0, i0])
         prof["right"].append([yy, c1, i1, o1])
-        if c0 == x:
+        if c0 == x and o0 >= DARK_T:
             lv.append(c0 + 1 - _cov(o0, bg, k) - _cov(i0, bg, k))
-        if c1 == x + w - 1:
+        if c1 == x + w - 1 and o1 >= DARK_T:
             rv.append(c1 + _cov(i1, bg, k) + _cov(o1, bg, k))
     tv, bv = [], []
     for c in range(w):
@@ -130,9 +136,9 @@ def _edges(gray: np.ndarray, comp: np.ndarray, x: int, y: int, w: int, h: int, k
         i1, o1 = px(r1, xx), px(r1 + 1, xx)
         prof["top"].append([xx, r0, o0, i0])
         prof["bottom"].append([xx, r1, i1, o1])
-        if r0 == y:
+        if r0 == y and o0 >= DARK_T:
             tv.append(r0 + 1 - _cov(o0, bg, k) - _cov(i0, bg, k))
-        if r1 == y + h - 1:
+        if r1 == y + h - 1 and o1 >= DARK_T:
             bv.append(r1 + _cov(i1, bg, k) + _cov(o1, bg, k))
     est["left"] = float(np.median(lv)) if lv else float(x)
     est["right"] = float(np.median(rv)) if rv else float(x + w)
@@ -144,42 +150,82 @@ def _edges(gray: np.ndarray, comp: np.ndarray, x: int, y: int, w: int, h: int, k
     return est, prof
 
 
+def _make_bar(gray: np.ndarray, comp: np.ndarray, x: int, y: int, w: int, h: int, fill: float) -> Bar:
+    k = float(np.median(gray[y:y + h, x:x + w][comp]))
+    # local background: non-dark pixels in a 4 px ring around the bbox
+    y0r, y1r = max(0, y - 4), min(gray.shape[0], y + h + 4)
+    x0r, x1r = max(0, x - 4), min(gray.shape[1], x + w + 4)
+    ring = gray[y0r:y1r, x0r:x1r].copy().astype(np.int32)
+    ring[y - y0r:y - y0r + h, x - x0r:x - x0r + w] = -1
+    rv = ring[ring >= 200]
+    bg = float(np.median(rv)) if rv.size else 255.0
+    est, prof = _edges(gray, comp, x, y, w, h, k, bg)
+    parts = _segments(comp, x, y)
+    return Bar(
+        idx=-1, x=x, y=y, w=w, h=h, fill=round(fill, 4),
+        mean_dark=round(float(gray[y:y + h, x:x + w][comp].mean()), 3),
+        left=round(est["left"], 3), right=round(est["right"], 3),
+        top=round(est["top"], 3), bottom=round(est["bottom"], 3),
+        n_parts=len(parts), parts=parts,
+        edge_profiles={"black": k, "bg": bg, "left_mad": est["left_mad"],
+                       "right_mad": est["right_mad"], **prof},
+        bg=bg,
+    )
+
+
 def detect_bars(gray: np.ndarray) -> list[Bar]:
+    """Bars from dark components, measured on their solid core.
+
+    The dark mask is also opened with a CORE_K x CORE_K square ("core"): glyph
+    strokes vanish, bars survive unchanged, and glyph ink touching a bar (a
+    remnant, an underline, a ')' set close) is cut off.
+
+    * A component that passes the original tests (fill >= MIN_FILL, solid core
+      fraction >= MIN_CORE_FRAC) is measured on its core pieces instead of the
+      raw component, so touching ink no longer moves the bbox and edges. Core
+      pieces of stacked bars become separate bars. If no piece is large enough
+      the raw component is kept.
+    * A component that fails them (attached ink lowers the fill) is rescued only
+      for core pieces that look like digital redaction bars: pure black
+      (mean gray inside the bbox, inset 1 px, <= RESCUE_MAX_MEAN), at least RESCUE_MIN_W x RESCUE_MIN_H
+      and filling >= MIN_FILL. This keeps logo strokes, photos and scan noise out.
+    """
     binary = (gray < DARK_T).astype(np.uint8)
     n, lab, stats, _ = cv2.connectedComponentsWithStats(binary, connectivity=8)
+    opened = cv2.morphologyEx(binary, cv2.MORPH_OPEN, np.ones((CORE_K, CORE_K), np.uint8))
+    no, olab, ostats, _ = cv2.connectedComponentsWithStats(opened, connectivity=8)
     core = cv2.erode(binary, np.ones((CORE_K, CORE_K), np.uint8))
+    # core pieces grouped by the dark component they belong to (opened is a subset of binary)
+    pieces: dict[int, list[int]] = {}
+    for j in range(1, no):
+        x, y, w, h, _a = (int(v) for v in ostats[j])
+        ys, xs = np.nonzero(olab[y:y + h, x:x + w] == j)
+        pieces.setdefault(int(lab[y + ys[0], x + xs[0]]), []).append(j)
     bars: list[Bar] = []
     for i in range(1, n):
         x, y, w, h, ink = (int(v) for v in stats[i])
-        if h < MIN_H or w < MIN_W or ink < MIN_INK:
-            continue
-        fill = ink / (w * h)
-        if fill < MIN_FILL:
+        if h < min(MIN_H, RESCUE_MIN_H) or w < MIN_W or ink < MIN_INK:
             continue
         comp = lab[y:y + h, x:x + w] == i
-        core_px = int((core[y:y + h, x:x + w].astype(bool) & comp).sum())
-        if core_px < MIN_CORE_FRAC * ink:
-            continue
-        k = float(np.median(gray[y:y + h, x:x + w][comp]))
-        # local background: non-dark pixels in a 4 px ring around the bbox
-        y0r, y1r = max(0, y - 4), min(gray.shape[0], y + h + 4)
-        x0r, x1r = max(0, x - 4), min(gray.shape[1], x + w + 4)
-        ring = gray[y0r:y1r, x0r:x1r].copy().astype(np.int32)
-        ring[y - y0r:y - y0r + h, x - x0r:x - x0r + w] = -1
-        rv = ring[ring >= 200]
-        bg = float(np.median(rv)) if rv.size else 255.0
-        est, prof = _edges(gray, comp, x, y, w, h, k, bg)
-        parts = _segments(comp, x, y)
-        bars.append(Bar(
-            idx=-1, x=x, y=y, w=w, h=h, fill=round(fill, 4),
-            mean_dark=round(float(gray[y:y + h, x:x + w][comp].mean()), 3),
-            left=round(est["left"], 3), right=round(est["right"], 3),
-            top=round(est["top"], 3), bottom=round(est["bottom"], 3),
-            n_parts=len(parts), parts=parts,
-            edge_profiles={"black": k, "bg": bg, "left_mad": est["left_mad"],
-                           "right_mad": est["right_mad"], **prof},
-            bg=bg,
-        ))
+        fill = ink / (w * h)
+        ok = (h >= MIN_H and fill >= MIN_FILL and
+              int((core[y:y + h, x:x + w].astype(bool) & comp).sum()) >= MIN_CORE_FRAC * ink)
+        found = []
+        for j in pieces.get(i, []):
+            px, py, pw, ph, pa = (int(v) for v in ostats[j])
+            pfill = pa / (pw * ph)
+            if pa < MIN_INK or pfill < MIN_FILL:
+                continue
+            if ok:
+                if ph < MIN_H or pw < MIN_W:
+                    continue
+            elif (ph < RESCUE_MIN_H or pw < RESCUE_MIN_W
+                  or float(gray[py + 1:py + ph - 1, px + 1:px + pw - 1].mean()) > RESCUE_MAX_MEAN):
+                continue
+            found.append(_make_bar(gray, olab[py:py + ph, px:px + pw] == j, px, py, pw, ph, pfill))
+        if not found and ok:
+            found = [_make_bar(gray, comp, x, y, w, h, fill)]
+        bars.extend(found)
     bars.sort(key=lambda b: (b.y, b.x))
     for j, b in enumerate(bars):
         b.idx = j

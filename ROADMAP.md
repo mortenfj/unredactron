@@ -254,6 +254,21 @@ the page to ±0 px horizontally, and the per-pixel difference is at noise level.
 - Corpus bars equal the hidden text's advance box with no padding (top and bottom match ascent and descent).
 - Bench (dev): the gap is within 1 px for 88.8% of bars, 97.9% when there is text on both sides, and 75.9% for open
   ends (line start or end, which still needs work).
+- **Update 2026-12-18 evening:** right-open gaps now reuse the bar's measured left padding (bars are padded
+  symmetrically; corpus bars have no padding). Bench dev (saved run 20261218-221159): **93.2%** within 1 px
+  (closed 97.7%, open 86.8%, right-open 77.5%). Names top-1 4.5% -> 4.9%, top-20 39.1% -> 43.7%; coverage 96.4% ->
+  94.2% because right-open sigma went from 1.0 to 0.5 px (tune it). What is left:
+  - 16 "start" bars after a label at a tab column: the estimator reads label + space, the bench truth uses the
+    column start. These are off by exactly one space, and the hidden text's start comes out the same, so they don't
+    affect candidates.
+  - About 60 right-open bars with asymmetric padding or ink-box bars. These follow the bench's own random
+    priors and cannot be measured from one side. This puts the ceiling at about 95% on this bench.
+  - About 12 closed bars next to punctuation (`,` `<` `;`), where the OCR token straddles the bar ("[bar],") and is
+    masked, so that side looks open. Fix: fit the visible tail of tokens that straddle a bar.
+- Bar detection (`ingest/bars.py`) measures each bar on its 5x5-opened core. Touching glyph ink no longer moves
+  the edges (538 of 5,726 bars on a 1,500-page sample had their edges corrected). Bars that touching ink hid are
+  rescued when they are pure black and rectangular (+45 bars on the sample). The corpus DB still holds bars
+  from the old detector: re-ingest, then re-run the gate and remnants.
 - Corpus closed gaps: median uncertainty 0.12 px.
 - The TNR 16 px model fits 178 of 496 sampled docs. Calibri 11 and Arial 10 also fit exactly; 244 docs need fonts we lack
   (TNR Bold, Calibri Bold, Open Sans/Segoe), or are scans.
@@ -299,6 +314,8 @@ for them.
   - Words near the bar about meetings, transactions, travel with known public
     figures, or "co-conspirators".
   - Professional titles or roles nearby (attorney, banker, assistant to, ...).
+- [x] **Decided 2026-12-18 (owner): `staff_privacy` bars are skipped** like `uncertain` (location and size
+      only, no candidates).
 - [ ] A separate category, `staff_privacy`: names of law-enforcement agents and
       government staff, which are typically withheld to protect their privacy.
       These are not victims, but they are lower priority. The project owner
@@ -398,6 +415,10 @@ correct.
 
 ## Workstream L: AI-in-the-loop jobs (z.ai GLM only)
 
+- [x] **`--effort low` measured 2026-12-18** on the 116 hand labels: 0 victim or uncertain bars made storable
+      (same as default effort), accuracy 0.66 (same), about 7 s per call with 3 workers instead of 70–150 s.
+      The full gate runs with `python -m gate --effort low` (stored model `glm-5.4@low`). Failed calls fall back to
+      `uncertain`.
 - [ ] `llm/` provides one client for every job that needs a model: the purpose
       gate (2.5), context scoring (4.3), parsing flight logs and calendars (0.5),
       and spot-checking name extraction (3.1).

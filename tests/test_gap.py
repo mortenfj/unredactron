@@ -106,3 +106,13 @@ def test_synthetic_redaction_gap_accuracy():
     assert np.median(np.abs(errs)) < 0.25
     x0 = [b["x0_minus_H0"] for b in r["bars"]]
     assert np.max(np.abs(x0)) < 0.05  # the fitted bar edge is the hidden text's pen
+
+
+def test_left_padding_readings():
+    from gap.measure import left_padding
+    sp = 4.0
+    assert left_padding(104.0, 100.0, sp, False) == 0.0     # bar starts after the space, no padding
+    assert left_padding(102.5, 100.0, sp, False) == 1.5     # after the space, 1.5 px padding
+    assert left_padding(100.0, 100.0, sp, False) == 0.0     # bar covers the space
+    assert left_padding(99.0, 100.0, sp, True) == 1.0       # line start: padding past the margin
+    assert left_padding(110.0, 100.0, sp, False) is None    # fits neither reading

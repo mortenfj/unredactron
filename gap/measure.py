@@ -122,6 +122,21 @@ def _lines_for_bar(st: PageState, bar: dict) -> list[int]:
     return lids
 
 
+def left_padding(bar_x0: float, left_pen: float, space_px: float, no_space: bool) -> float | None:
+    """How far the bar extends left of the hidden text's first pen (positive = wider than the text).
+
+    left_pen is the pen after the visible text (or the margin/column start when no_space). When
+    text precedes the bar, the hidden text starts one space later unless the bar covers that space
+    (it then starts near left_pen). Returns None when the bar edge fits neither reading.
+    """
+    lead = bar_x0 - left_pen
+    if not no_space and lead > 0.5 * space_px:
+        pad = space_px - lead
+    else:
+        pad = -lead
+    return pad if -0.75 <= pad <= 3.5 else None
+
+
 def estimate(page, bar: dict) -> dict | None:
     key = id(page)
     st = _cache.get(key)
@@ -149,14 +164,20 @@ def estimate(page, bar: dict) -> dict | None:
         m = st.margin_near(geom["x0"], set(lids))
         if m is not None and L + 2 <= m <= geom["x0"] + 3:
             L, sig_l, prefix = m, 0.1, ""
+    left_known = L is not None
     if L is None:
         m = st.margin_near(geom["x0"], set(lids))
         if m is not None and abs(m - geom["x0"]) <= 3:
-            L, sig_l, prefix = m, 0.1, ""
+            L, sig_l, prefix, left_known = m, 0.1, "", True
         else:
             L, sig_l = geom["x0"] + pad["left"], pad["sigma"]
     if R is None:
-        R, sig_r = geom["x1"] - pad["right"], pad["sigma"]
+        pad_l = left_padding(geom["x0"], L, sp, prefix == "") if left_known else None
+        if pad_l is not None:
+            # bars are drawn with the same padding on both sides (corpus: none on either side)
+            R, sig_r = geom["x1"] - pad_l, 0.5
+        else:
+            R, sig_r = geom["x1"] - pad["right"], pad["sigma"]
     sigma = math.sqrt(sig_l ** 2 + sig_r ** 2) + 0.05
     out = {"left_px": L, "right_px": R if g["right_pen"] is not None else None,
             "width_px": R - L, "sigma_px": sigma, "status": g["status"], "likely_spaces": g["likely_spaces"],

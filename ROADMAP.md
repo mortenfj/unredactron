@@ -35,9 +35,10 @@ A change that does not improve one of these on the benchmark does not get merged
   2.4M pages, plus emails, people and photos) as Parquet files that SQL can query,
   with links to the official justice.gov PDFs. That makes the work about **the
   corpus**, not one document at a time.
-- **Comparing releases will probably recover the most with certainty.** 9,420 PDFs
-  were released more than once (our own EFTA00037366 among them, with two very
-  different copies). The same emails may also appear in other sources (House
+- **Comparing releases gives certain answers, but only for pairs that were not
+  re-redacted for victim reasons.** 9,420 PDFs were released more than once, most of
+  them Volume 8, which DOJ replaced to remove victim information. That pair is
+  excluded (0.1). The same emails may also appear in other sources (House
   Oversight, the Yahoo/DDoSecrets emails). Wherever one copy shows text that
   another hides, we have an answer that needs no inference, and those answers
   become the test set for everything else.
@@ -70,16 +71,17 @@ Nothing after this phase can be validated without it.
       self-attestation cookie (`justiceGovAgeVerified=true`; the project owner
       chose this), adds a polite delay, resumes after interruption, and checks
       each file's size against jmail's recorded `size`.
-- [ ] **Volume 8 was replaced, and the old copies may be the best ground truth.**
-      The multi-release set is mostly Volume 8: VOL00008 (5,566 files, has
-      `source_url`), VOL00008-2 (7,534) and VOL00008-OFFICIAL-DOJ-LATEST (7,414).
-      The DOJ URL `DataSet 8/<file>` now serves only the OFFICIAL-DOJ-LATEST
-      version. Sizes never match between VOL00008 and the later batches (0 of
-      3,736), and only 1,285 of 5,760 VOL00008-2/OFFICIAL pairs match. So the earlier copies
-      differ and can't be downloaded from DOJ any more. Sources to try:
-      the Wayback Machine (it has a 2025-12-23 snapshot of `DataSet 8/EFTA00037366.pdf`;
-      its CDX API rate-limits hard, so use long delays), and asking the jmail
-      maintainers where their VOL00008 and VOL00008-2 copies came from.
+- [x] **Volume 8 original vs replacement: EXCLUDED (2026-12-18).** DOJ replaced
+      Data Set 8 because the original exposed victim information (DOJ letter to the
+      court, US v. Maxwell, SDNY Dkt 850, 5 Feb 2026). The redactions added in the
+      replacement are therefore victim-protective by definition. We do not fetch,
+      store or compare pre-replacement copies (the DDoSecrets "original copy" zip,
+      or Wayback snapshots of DataSet 8 from before the replacement).
+      `corpus/old_copies.py` blocks these sources in code. The 16 pilot copies
+      were deleted. Replacement copies are available from the DOJ, or by range
+      reads on the DDoSecrets "replacement copy" zip.
+- [ ] Apply the same rule to any other release replaced for victim reasons:
+      check why each multi-release batch exists before comparing it.
 - [ ] **Releases that differ: 9,420 PDFs appear in more than one `release_batch`.**
       Example: our `EFTA00037366.pdf` (34,632 bytes) is the
       VOL00008-OFFICIAL-DOJ-LATEST copy. The VOL00008-2 copy is 1,489,054 bytes,

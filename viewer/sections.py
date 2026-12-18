@@ -1,0 +1,62 @@
+"""Bar-panel sections contributed by other workstreams.
+
+Each section is a provider `fn(con, sha, page_no, idx) -> dict | None`. None means
+"not available yet" and the panel says so. To plug in a workstream, replace the
+stub provider below with one that reads its table(s) from the DB (or its files
+under data/<workstream>/) and returns JSON-serialisable data. The panel renders
+dicts as key/value tables and lists of dicts as tables.
+
+`candidate=True` marks sections that would show candidate or recovered text.
+They are never called for bars whose purpose is not in data.CANDIDATE_OK
+(victim_likely, uncertain AND unclassified bars all get nothing).
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Callable
+
+from . import data
+
+
+@dataclass
+class Section:
+    key: str
+    title: str
+    source: str  # which workstream will fill it
+    candidate: bool
+    provider: Callable | None = None
+
+
+def _not_yet(con, sha, page_no, idx):
+    return None
+
+
+SECTIONS: list[Section] = [
+    Section("purpose", "Purpose label and reasons", "Phase 2.5 purpose gate", False, _not_yet),
+    Section("gap", "Gap measurement (renderer-calibrated)", "render/ (Phase 1-2)", False, _not_yet),
+    Section("comparison", "Release comparison", "compare/ (0.3)", True, _not_yet),
+    Section("context", "Timeline and people around the document date", "context/ (0.5)", False,
+            _not_yet),
+    Section("candidates", "Candidates and evidence scores", "lexicon/ + Phase 3-4", True, _not_yet),
+    Section("overlay", "Rendered candidate overlay", "render/ (Phase 1)", True, _not_yet),
+]
+
+
+def bar_sections(con, sha: str, page_no: int, idx: int, purpose: str) -> list[dict]:
+    """Sections for an unrestricted bar. Restricted bars never reach this."""
+    out = []
+    for s in SECTIONS:
+        item = {"key": s.key, "title": s.title, "source": s.source}
+        if s.candidate and purpose not in data.CANDIDATE_OK:
+            item["status"] = "withheld"
+            item["note"] = (f"Withheld: purpose is '{purpose}'. Candidate sections need "
+                            "non_victim_likely or staff_privacy.")
+        else:
+            try:
+                val = s.provider(con, sha, page_no, idx) if s.provider else None
+            except Exception as ex:  # noqa: BLE001 - a broken plug-in must not break the panel
+                val, item["error"] = None, f"{type(ex).__name__}"
+            item["status"] = "ok" if val is not None else "not_available"
+            item["data"] = val
+        out.append(item)
+    return out

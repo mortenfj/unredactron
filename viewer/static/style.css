@@ -1,0 +1,43 @@
+body { font: 14px/1.4 system-ui, sans-serif; margin: 0; background: #f4f4f2; color: #222; }
+nav { background: #222; color: #eee; padding: 6px 12px; }
+nav a { color: #fff; margin-right: 14px; text-decoration: none; }
+nav .tag { float: right; color: #f90; font-size: 12px; }
+main { padding: 12px 16px; }
+h1 { font-size: 20px; margin: 4px 0 10px; } h1 small { color: #777; font-weight: normal; }
+h2 { font-size: 15px; margin: 4px 0 6px; } h3 { font-size: 13px; margin: 10px 0 4px; }
+.muted { color: #888; font-size: 12px; }
+.grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 12px; }
+section, aside { background: #fff; border: 1px solid #ddd; border-radius: 4px; padding: 10px; }
+table { border-collapse: collapse; }
+table.kv th { text-align: left; font-weight: 500; padding: 1px 12px 1px 0; color: #555; }
+table.kv td { font-variant-numeric: tabular-nums; }
+table.list { width: 100%; background: #fff; }
+table.list td, table.list th { border-bottom: 1px solid #eee; padding: 3px 8px; text-align: left; }
+#filter { margin-bottom: 8px; padding: 4px; width: 300px; }
+.toolbar { margin: 6px 0; } .toolbar button.on { background: #333; color: #fff; }
+.legend i { display: inline-block; width: 12px; height: 10px; margin: 0 3px 0 10px; }
+.l-line { background: rgba(220, 30, 30, .5); } .l-stand { background: rgba(255, 140, 0, .5); }
+.l-grey { background: #999; }
+.viewer { display: flex; gap: 12px; align-items: flex-start; }
+#pagewrap { position: relative; flex: none; border: 1px solid #bbb; background: #fff; }
+#pageimg, .crop img { image-rendering: pixelated; image-rendering: crisp-edges; display: block; }
+#overlay { position: absolute; left: 0; top: 0; }
+#overlay .bar { fill: rgba(220, 30, 30, .25); stroke: #d11; stroke-width: .6; cursor: pointer; }
+#overlay .bar.standalone { fill: rgba(255, 140, 0, .25); stroke: #e80; }
+#overlay .bar.sel { stroke: #06f; stroke-width: 1.2; }
+#overlay .bar.restricted { fill: #999; stroke: #777; }
+#overlay .word { fill: rgba(0, 90, 255, .08); stroke: rgba(0, 90, 255, .6); stroke-width: .4;
+                 pointer-events: none; }
+#overlay.nobars .bar, #overlay.nowords .word { display: none; }
+#panel { flex: 1; min-width: 320px; max-width: 640px; position: sticky; top: 8px;
+         max-height: 95vh; overflow: auto; }
+.crop { position: relative; display: inline-block; border: 1px solid #ccc; max-width: 100%;
+        overflow: auto; }
+.crop svg { position: absolute; left: 0; top: 0; pointer-events: none; }
+.chart { background: #fafafa; border: 1px solid #eee; }
+.chart polyline { fill: none; stroke-width: 1; }
+.sec { border-top: 1px solid #eee; padding-top: 4px; }
+.sec .st { font-size: 11px; padding: 1px 5px; border-radius: 3px; background: #eee; }
+.sec .st.withheld { background: #fde2c8; } .sec .st.ok { background: #d6f5d6; }
+.greybox { background: #999; height: 20px; }
+code { background: #f0f0f0; padding: 0 3px; }

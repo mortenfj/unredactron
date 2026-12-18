@@ -1,0 +1,18 @@
+# Copy to viewer/local.toml (gitignored) and edit. Never commit local.toml.
+#   cp viewer/local.example.toml viewer/local.toml
+
+[server]
+# The app always binds 127.0.0.1; only the port is configurable.
+port = 8765
+db = "data/unredactron.db"
+manifest = "corpus/manifest.csv"
+
+[access]
+# Tailscale logins (the Tailscale-User-Login header that `tailscale serve` adds).
+# Anyone not listed gets 403. Placeholder only:
+allowed_logins = ["you@example.com"]
+
+# Host headers accepted besides 127.0.0.1/localhost (blocks DNS rebinding).
+# The default accepts any *.ts.net name; you may narrow it to your machine's
+# name, e.g. ["<machine>.<tailnet>.ts.net"].
+allowed_host_suffixes = [".ts.net"]

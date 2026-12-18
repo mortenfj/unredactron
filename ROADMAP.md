@@ -66,6 +66,20 @@ Nothing after this phase can be validated without it.
       PDFs that mention a redaction. Download from `source_url` with polite rate
       limits. Record each file's origin, `release_batch` and sha256 in
       `corpus/manifest.csv`.
+- [x] `corpus/fetch.py` exists (2026-12-18). It sends justice.gov's age
+      self-attestation cookie (`justiceGovAgeVerified=true`; the project owner
+      chose this), adds a polite delay, resumes after interruption, and checks
+      each file's size against jmail's recorded `size`.
+- [ ] **Volume 8 was replaced, and the old copies may be the best ground truth.**
+      The multi-release set is mostly Volume 8: VOL00008 (5,566 files, has
+      `source_url`), VOL00008-2 (7,534) and VOL00008-OFFICIAL-DOJ-LATEST (7,414).
+      The DOJ URL `DataSet 8/<file>` now serves only the OFFICIAL-DOJ-LATEST
+      version. Sizes never match between VOL00008 and the later batches (0 of
+      3,736), and only 1,285 of 5,760 VOL00008-2/OFFICIAL pairs match. So the earlier copies
+      differ and can't be downloaded from DOJ any more. Sources to try:
+      the Wayback Machine (it has a 2025-12-23 snapshot of `DataSet 8/EFTA00037366.pdf`;
+      its CDX API rate-limits hard, so use long delays), and asking the jmail
+      maintainers where their VOL00008 and VOL00008-2 copies came from.
 - [ ] **Releases that differ: 9,420 PDFs appear in more than one `release_batch`.**
       Example: our `EFTA00037366.pdf` (34,632 bytes) is the
       VOL00008-OFFICIAL-DOJ-LATEST copy. The VOL00008-2 copy is 1,489,054 bytes,

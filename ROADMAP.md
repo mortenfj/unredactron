@@ -151,6 +151,20 @@ Nothing after this phase can be validated without it.
      of anything shared (see Principles).
 
 ### 0.4 Ground-truth benchmark
+
+**Status 2026-12-18:** synthetic benchmark built (`bench/`): 250 pages, 2,097 bars,
+made with invented names through the real pipeline, with 20% held out. Baselines on
+the dev split, for names:
+- Even with a perfectly measured gap, width alone leaves a median of **77 candidates
+  within 0.25 px**, and 27 of them have exactly the same width. Top-1 is 14% and top-20 is 71%.
+- The old bar-width approach gets 0.4% top-1 while reporting about 99% "match"
+  (ECE 0.99).
+- Using bar edges as the gap is within 1 px only 30% of the time, so Phase 2 must fix
+  that.
+- Conclusion: the candidate priors from the corpus (3.1, 0.5), consistency across
+  occurrences (4.4), and context (4.3) must narrow candidates by a factor of about 50–100.
+  Every result must show its ambiguity count.
+
 - [ ] **Real ground truth**: every redaction answered by 0.3 (expected to be the
       largest source), plus any answer confirmed independently. Keep about 20%
       aside and never tune on it.

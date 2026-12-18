@@ -197,6 +197,16 @@ the leak report has run over the corpus, and the benchmark has at least 30 real 
 
 ## Phase 1: Reproduce the renderer exactly
 
+**Status 2026-12-18: solved for the sample documents.** The pages are a digital PDF
+rendered by MuPDF at 96 DPI, not scans. The spec is Times New Roman 7.11 at
+16 px (12 pt), unhinted, with advances and kerning at 1/1000 em, HarfBuzz
+kerning (also across spaces), pen positions on a 1/4 px grid, whole-pixel
+baselines, and MuPDF glyph bitmaps. On visible ink, 99.5–99.95% of pixels match
+exactly, and 143 of 144 words land at ±0 px. The bars are vector rectangles with
+anti-aliased edges, so they can be measured to sub-pixel precision. Code:
+`render/` (`python -m render.fit`). Open: Times New Roman Bold for header
+labels, one rounding tie, and validating the model across the corpus.
+
 The aim is to re-render visible text lines **pixel-for-pixel**. Then any gap in
 the text can be filled with a candidate and checked against the gray pixels
 around it.

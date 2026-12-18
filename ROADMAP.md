@@ -314,6 +314,8 @@ for them.
   - Words near the bar about meetings, transactions, travel with known public
     figures, or "co-conspirators".
   - Professional titles or roles nearby (attorney, banker, assistant to, ...).
+- Status 2026-12-19 (ingest v4, `--effort low`): 42,164 bars -> 37,305 uncertain, 3,011 victim_likely,
+  1,136 non_victim_likely, 712 staff_privacy. Hand-label check: 0 unsafe passes.
 - [x] **Decided 2026-12-18 (owner): `staff_privacy` bars are skipped** like `uncertain` (location and size
       only, no candidates).
 - [ ] A separate category, `staff_privacy`: names of law-enforcement agents and

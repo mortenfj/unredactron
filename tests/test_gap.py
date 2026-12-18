@@ -1,0 +1,108 @@
+"""Phase 2 gap / bar geometry checks (run: uv run pytest tests/test_gap.py).
+
+Synthetic pages only: random letter strings are hidden, no real text is involved.
+"""
+import json
+
+import numpy as np
+import pytest
+
+from gap.bars import fit_bar, synthetic_linearity
+from gap.model import gap_for_bar, kern, run_entries, space_kern_range, wrap_bounds
+from render.autofit import Target, fit_text, quality, variants
+from render.engine import render_line
+from render.fit import DEFAULT_SPEC
+
+
+def test_bar_edges_subpixel_and_linear():
+    s = synthetic_linearity(n=15, seed=3)
+    for k in ("x0", "x1"):
+        assert s[k]["max_abs"] <= 0.5 / 17 + 0.006  # quantisation half-step
+    for k in ("y0", "y1"):
+        assert s[k]["max_abs"] <= 0.5 / 15 + 0.006
+    assert s["resid_rms_linear_mean"] < 1.0 < s["resid_rms_gamma_mean"]
+
+
+def test_fit_bar_on_drawn_rectangle():
+    g = np.full((40, 80), 255, np.uint8)
+    g[10:30, 20:60] = 0
+    g[10:30, 19] = round(255 * (1 - 7 / 17))  # left edge at 19 + 10/17
+    f = fit_bar(g, 20, 10, 40, 20)
+    assert abs(f["x0"] - (19 + 10 / 17 + 0.5 / 17)) < 0.01
+    assert abs(f["x1"] - (60 + 0.5 / 17)) < 0.01
+    assert f["clean"] == 1
+
+
+def _page_with(text, x, base, shape=(60, 400)):
+    r = render_line(text, DEFAULT_SPEC, (x, base))
+    cov = np.zeros(shape, np.float32)
+    cov[r.top:r.top + r.coverage.shape[0], r.left:r.left + r.coverage.shape[1]] = r.coverage
+    gray = np.rint(255 * (1 - cov)).astype(np.uint8)
+    return Target(gray, np.ones(shape, bool))
+
+
+def test_fit_text_feasible_interval_contains_truth():
+    x_true = 31.3721
+    tg = _page_with("Attempts were made to", x_true, 40)
+    f = fit_text(tg, "Attempts were made to", DEFAULT_SPEC, 30.0, 39)
+    assert f.base == 40
+    assert f.x_lo - 1e-6 <= x_true <= f.x_hi + 1e-6
+    assert f.x_hi - f.x_lo < 0.25
+    assert quality(f.mae_ink) == "exact"
+
+
+def test_ocr_variant_beats_wrong_reading():
+    tg = _page_with("NYC024329", 20.0, 40)
+    assert "NYCO24329" not in ["NYC024329"] and "NYC024329" in variants("NYCO24329")
+    good = fit_text(tg, "NYC024329", DEFAULT_SPEC, 20, 40)
+    bad = fit_text(tg, "NYCO24329", DEFAULT_SPEC, 20, 40)
+    assert bad.sse > 50 * max(good.sse, 1.0)
+
+
+def test_kerning_terms():
+    lo_a, hi_a, lo_b, hi_b = space_kern_range(DEFAULT_SPEC)
+    assert lo_a < 0  # Times New Roman kerns space + A / T / Y
+    assert kern(DEFAULT_SPEC, "a", "b") == pytest.approx(0.0, abs=1e-9)
+
+
+def _run(text, x, base=100, quality_="exact"):
+    words, pos = [], 0
+    spc = 4.0
+    pen = x
+    for w in text.split(" "):
+        w_adv = 7.0 * len(w)
+        words.append({"idx": len(words), "ocr": w, "text": w, "pen0": pen, "pen1": pen + w_adv})
+        pen += w_adv + spc
+    return {"font": "times", "size_px": 16.0, "baseline": base, "x": x, "x_lo": x - 0.05, "x_hi": x + 0.05,
+            "quality": quality_, "words_json": json.dumps(words)}
+
+
+def test_gap_for_bar_closed_gap():
+    runs = run_entries([_run("left words", 45.0), _run("right side", 200.0)])
+    L = runs[0]["pen_end"]
+    geom = {"x0": L + 4.0, "x1": 196.0, "y0": 100 - 14.27, "y1": 100 + 3.4}
+    g = gap_for_bar({"idx": 0, "x": 0, "y": 86, "w": 10, "h": 17}, geom, runs)
+    assert g["status"] == "ok"
+    assert g["gap_px"] == pytest.approx(200.0 - L)
+    assert g["gap_unc"] == pytest.approx(0.1)
+    assert g["likely_spaces"] == "both"
+    assert abs(g["top_above_base"] - g["asc_px"]) < 0.05
+
+
+def test_wrap_bounds():
+    runs = run_entries([_run("aaaa bbbb cccc", 45.0, 100 + 18 * i) for i in range(4)])
+    for r in runs:
+        r["pen_start"] = 45.0
+    lo, hi = wrap_bounds(runs, ("times", 16.0), 45.0, 16.0)
+    assert lo == pytest.approx(runs[0]["pen_end"])
+    assert hi == pytest.approx(runs[0]["pen_end"] + 4.0 + 28.0)
+
+
+def test_synthetic_redaction_gap_accuracy():
+    from gap.synth import analyse
+    r = analyse("advance_box", seed=1, n_lines=5)
+    errs = [b["gap_meas"] - b["gap_true"] for b in r["bars"] if b["gap_meas"] is not None]
+    assert len(errs) >= 4
+    assert np.median(np.abs(errs)) < 0.25
+    x0 = [b["x0_minus_H0"] for b in r["bars"]]
+    assert np.max(np.abs(x0)) < 0.05  # the fitted bar edge is the hidden text's pen

@@ -249,6 +249,16 @@ the page to ±0 px horizontally, and the per-pixel difference is at noise level.
 
 ## Phase 2: Gap and bar geometry
 
+**Status 2026-12-18:** `gap/` + `render/autofit.py`.
+- Bar rectangles are measured to ±0.03 px.
+- Corpus bars equal the hidden text's advance box with no padding (top and bottom match ascent and descent).
+- Bench (dev): the gap is within 1 px for 88.8% of bars, 97.9% when there is text on both sides, and 75.9% for open
+  ends (line start or end, which still needs work).
+- Corpus closed gaps: median uncertainty 0.12 px.
+- The TNR 16 px model fits 178 of 496 sampled docs. Calibri 11 and Arial 10 also fit exactly; 244 docs need fonts we lack
+  (TNR Bold, Calibri Bold, Open Sans/Segoe), or are scans.
+- OCR text needs correcting for 3.6% of words.
+
 - [ ] Measure where each bar's edges fall within a pixel (from partial gray edge
       columns).
 - [ ] **The gap from the layout is the real target, not the bar.** The gap is the

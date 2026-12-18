@@ -65,3 +65,9 @@ corpus/pdfs/
 *.db
 *.db-journal
 .venv/
+
+# Private local config (public repo: never commit these)
+.env
+.env.*
+viewer/local.toml
+*.local.toml

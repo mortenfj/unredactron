@@ -122,6 +122,16 @@ Nothing after this phase can be validated without it.
 - [ ] For each document, check for text hidden under or inside the redactions: OCR
       layer words inside bar areas, PDF object streams, incremental saves or older
       revisions, annotations, metadata.
+- [x] Leak check on the two samples (2026-12-18). The OCR text layer was made
+      after redaction (words inside bars are only misreadings of the bar).
+      Earlier save versions add only the text layer and page stamp, with no pixel
+      changes. No annotations, metadata or embedded objects.
+- [ ] **Letter remnants at bar edges**: in EFTA00513855, parts of letters stick
+      out past some bars (tops of letters, digits beyond the right edge,
+      descenders along the bottom edge). At least one bar only partly covers an
+      otherwise readable phone number. Measure this across the corpus using the
+      stored `edge_profiles`. It goes through the purpose gate like everything
+      else.
 - [ ] **Compare releases (top priority).**
   1. Copies of the same file: the 9,420 `original_filename` values that appear in
      more than one `release_batch`. Line up the copies page by page at their
@@ -342,15 +352,69 @@ correct.
 
 - [ ] Batch pipeline over the whole corpus that can resume after interruption,
       with results in SQLite.
-- [ ] Review interface: overlay a candidate on the page, flip between
-      alternatives, and see each evidence layer. Consider adapting
-      `reference/unredact/unredact/static/`.
+- [ ] Viewer: see Workstream V.
 - [ ] Generate evidence cards only from Supported or Corroborated results. Each
       card shows the ambiguity count and the scores of the runner-up candidates.
 - [ ] Merge the ~45 one-off scripts in `helpers/` into an `unredactron/`
       package. Archive the rest.
 
 ---
+
+## Workstream V: Private viewer (tailnet only)
+
+A web app where the project owner can watch and review the work. It starts
+early (right after 0.2 ingestion) and grows with each phase. It is **never
+public**: the repo is public on GitHub, so the code is public, but the data,
+results and deployment config are not.
+
+### What it shows
+- [ ] **Dashboard**: corpus progress (fetched, ingested, bars found, purpose
+      classes, recovered or attempted), benchmark metrics over time, and the
+      status of background jobs.
+- [ ] **Document viewer**: the original page image at native pixels with zoom,
+      bars overlaid and coloured by purpose class and status, and the text
+      layer toggled on and off.
+- [ ] **Bar panel**: geometry and sub-pixel edges, the gap measurement, the
+      purpose label and its reasons, candidates with each evidence layer's
+      score, the ambiguity count, and a rendered overlay of a candidate on the
+      page that can be flipped through (as in `reference/unredact`).
+      `victim_likely` and `uncertain` bars are shown only as grey boxes, with no
+      candidates and no text.
+- [ ] **Release comparison view**: two copies of a page side by side, and their
+      difference.
+- [ ] **Timeline and people explorer**: who, when and where around a document's
+      date (0.5, 3.1).
+- [ ] **Review actions**: accept or reject a candidate, override a purpose
+      label, add notes. Stored in SQLite as labelled data for the benchmark.
+
+### Exposure: tailnet only
+- [ ] The app binds to **127.0.0.1 only**, never 0.0.0.0.
+- [ ] It is exposed with **`tailscale serve`** (tailnet-only HTTPS on the
+      machine's `*.ts.net` name). **Never `tailscale funnel`**, which makes it
+      public on the internet.
+- [ ] The app checks the `Tailscale-User-Login` header that `tailscale serve`
+      adds, against an allowlist in local config. Requests without it, or from
+      anyone not on the list, get 403. This also blocks other local processes
+      that call 127.0.0.1 directly.
+- [ ] A start script (`viewer/serve.sh`) runs the app and `tailscale serve`, and
+      refuses to run if funnel is turned on for that port.
+
+### Keeping private things out of the public repo
+- [ ] Everything with content stays in gitignored paths: `data/` (database,
+      reports, debug images, recovered text), `corpus/pdfs/`, `.env`, and
+      `viewer/local.toml` (allowlist, port, hostnames). Commit only
+      `viewer/local.example.toml` with placeholders.
+- [ ] No tailnet hostnames, IPs, user logins or recovered text in code, docs,
+      tests or commit messages. Test fixtures use synthetic documents only.
+- [ ] A **pre-commit guard** (`scripts/check_private.py`, installed as a local
+      git hook and also run in CI) blocks a commit if:
+  - any file is staged under `data/`, `corpus/pdfs/`, `*.db` or `.env`
+  - a file contains `*.ts.net` hostnames or `100.x.y.z` tailnet IPs
+  - a file contains strings from the local `ground_truth` or recovered-text
+    tables (checked against the local database, so the check itself leaks
+    nothing).
+- [ ] `corpus/manifest.csv` holds only public file names, URLs and hashes, which
+      is fine to commit.
 
 ## Principles
 
@@ -379,5 +443,5 @@ correct.
 5. `Phase 1 renderer` → `Phase 2 gap` → `Phase 2.5 purpose gate` → `Phase 3 candidates` → `Phase 4
    validation` → `Phase 5 scale`.
 
-Phase 3.1 (the corpus person list), 0.5 (the timeline index) and 4.3 (Claude
-scoring) depend only on the jmail data, so they can run in parallel with Phase 1.
+Phase 3.1 (the corpus person list), 0.5 (the timeline index), 4.3 (Claude
+scoring) and Workstream V (viewer, once 0.2 exists) depend only on the jmail data, so they can run in parallel with Phase 1.

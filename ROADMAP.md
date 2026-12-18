@@ -1,0 +1,333 @@
+# Unredactron Roadmap
+
+**Goal:** recover as much redacted text as possible, and back every recovery with
+evidence that has been measured, so that each result says how much it can be trusted.
+
+Two numbers drive every decision:
+
+- **Coverage**: the share of redactions where we produce a short list that contains
+  the right answer.
+- **Precision**: when we say "high confidence", how often we are right. This is
+  measured on a benchmark, not estimated.
+
+A change that does not improve one of these on the benchmark does not get merged.
+
+---
+
+## What we learned on 2026-12-18 (starting facts)
+
+- Each sample PDF page (`files/EFTA*.pdf`) is a **single lossless 816×1056 8-bit
+  grayscale PNG (96 DPI)** with an invisible OCR text layer on top. There is no
+  vector text under the bars.
+- **We have been working at the wrong resolution.** Rendering at 1200 DPI enlarges
+  each source pixel 12.5×, which invents in-between gray values. Width "precision"
+  below about 12 px at 1200 DPI is not real, and the "anti-aliasing artifacts" we
+  found are partly smoothing from that enlargement. All analysis moves to the
+  native embedded image, extracted with no resampling.
+- The image is lossless, so the original anti-aliased gray levels are **exact**.
+  That makes pixel-exact matching against a re-rendered line a realistic aim. It is
+  the biggest opportunity we have.
+- Our earlier claims ("Kellen" at a width match of 118%, "Wexner CONFIRMED") were
+  not supported by the data. `font_profiler.py` fits a scale factor from one word,
+  so any font can match it and it cannot tell fonts apart.
+- Reference implementation: `reference/unredact/` (Alex-Gilbert/unredact, gitignored).
+- **The jmail Data API indexes the whole released archive** (about 1.4M documents,
+  2.4M pages, plus emails, people and photos) as Parquet files that SQL can query,
+  with links to the official justice.gov PDFs. That makes the work about **the
+  corpus**, not one document at a time.
+- **Comparing releases will probably recover the most with certainty.** 9,420 PDFs
+  were released more than once (our own EFTA00037366 among them, with two very
+  different copies). The same emails may also appear in other sources (House
+  Oversight, the Yahoo/DDoSecrets emails). Wherever one copy shows text that
+  another hides, we have an answer that needs no inference, and those answers
+  become the test set for everything else.
+
+---
+
+## Phase 0: Foundations (corpus, ground truth, benchmark)
+
+Nothing after this phase can be validated without it.
+
+### 0.1 Corpus acquisition
+- [ ] **Index: the jmail Data API** (docs at `https://jmail.world/docs/llms.txt`).
+      These are static Parquet files at `https://data.jmail.world/v1/`, which
+      DuckDB can query over HTTP:
+      `SELECT … FROM read_parquet('https://data.jmail.world/v1/documents.parquet')`.
+      (The `FROM 'https://jmail.world'` form in some summaries does not work.)
+  - `documents.parquet` has about 1.4M documents and 2.4M pages. Its columns include
+    `id, source, release_batch, original_filename, page_count, size,
+    document_description, source_url, path`.
+  - `source_url` points to the official DOJ file, for example
+    `https://www.justice.gov/epstein/files/DataSet 9/EFTA00211376.pdf`. It is set
+    for about 683k rows.
+  - Full extracted text is in `documents-full/{VOL00008,VOL00009,VOL00010,DataSet11,other}.parquet`.
+    Emails are in `emails.parquet` and `emails-slim.parquet`, and people in `people.parquet`.
+- [ ] `corpus/fetch.py`: choose targets with SQL, for example single-page email
+      PDFs that mention a redaction. Download from `source_url` with polite rate
+      limits. Record each file's origin, `release_batch` and sha256 in
+      `corpus/manifest.csv`.
+- [ ] **Releases that differ: 9,420 PDFs appear in more than one `release_batch`.**
+      Example: our `EFTA00037366.pdf` (34,632 bytes) is the
+      VOL00008-OFFICIAL-DOJ-LATEST copy. The VOL00008-2 copy is 1,489,054 bytes,
+      so it is clearly a different file, and it has no `source_url`. Find where to
+      get such copies, then compare their redactions (see 0.3).
+- [ ] **jmail.world** (a viewer of the released Epstein emails, about 7.5k emails):
+      use it to find redacted emails and to read their context. Follow its
+      robots.txt: crawl delay of 10 s, and no `/api/` or `/person/`. The site renders
+      in the browser, so collect from it with a browser or manually, not with a
+      bulk scraper.
+  - Documents are at `jmail.world/thread/<EFTA-ID>`, for example
+    `/thread/EFTA01986762` or `/thread/vol00009-efta00503413-pdf`. They are listed
+    in `sitemap.xml`, which points to 212 child sitemaps (`/sitemap/N.xml`).
+    That gives a list of EFTA IDs to request from the official source without
+    scraping pages. No direct PDF links were seen.
+  - Review `jmail.world/unredactions` ("Unredaction Requests", 2,129 entries
+    across 22 pages) as a list of targets others care about, and as possible
+    ground truth when an answer has since been confirmed. Also see
+    `/wiki/redacted-files`.
+  - The jmail app menu has Jmail, JDrive, JPhotos, JCal, JFlights, JShred, JVR,
+    Jamazon, JeffTube and Jwiki. **Only emails, documents, photos, people,
+    iMessages, star counts and release batches are in the data API.** JCal,
+    JFlights and JShred exist only in the web app, whose `/api/` robots.txt
+    disallows. Do not scrape them. Rebuild that data from the source documents
+    instead (see 0.5), or ask the maintainers (Luke Igel, Riley Walz) for an
+    export.
+- [ ] The corpus folder is gitignored. Only the manifest and hashes are committed.
+
+### 0.2 Ingestion at native resolution
+- [ ] `ingest.py`: extract the embedded page image byte-for-byte (PyMuPDF
+      `extract_image`) and keep the OCR text layer with word bounding boxes. Never
+      rasterize scanned pages again.
+- [ ] Bar detection on the native image, porting the rules from
+      `reference/unredact/unredact/pipeline/detect_redactions.py` (threshold,
+      morphological close, aspect ratio, fill ratio). Scale the size limits to
+      96 DPI.
+- [ ] Store pages, OCR lines, bars and line membership in SQLite (`unredactron.db`).
+
+### 0.3 Certain answers first: leaks and release comparison
+- [ ] For each document, check for text hidden under or inside the redactions: OCR
+      layer words inside bar areas, PDF object streams, incremental saves or older
+      revisions, annotations, metadata.
+- [ ] **Compare releases (top priority).**
+  1. Copies of the same file: the 9,420 `original_filename` values that appear in
+     more than one `release_batch`. Line up the copies page by page at their
+     original resolution, compare them to find each bar that exists in only one
+     copy, and read the hidden text by OCR on the other copy.
+  2. The same content under different file names: match documents by their
+     extracted text (`documents-full`), using near-duplicate matching on the
+     text around each redaction. Covers the DOJ volumes against each other and
+     against House Oversight.
+  3. Emails: match redacted DOJ email PDFs to `emails.parquet` (which includes
+     the Yahoo/DDoSecrets source) by sender, date and subject. If a match has the
+     body unredacted, the gap text is known.
+  4. Mark each answer with where it came from and keep it in the
+     `ground_truth` table. Answers under redactions that protect victims stay out
+     of anything shared (see Principles).
+
+### 0.4 Ground-truth benchmark
+- [ ] **Real ground truth**: every redaction answered by 0.3 (expected to be the
+      largest source), plus any answer confirmed independently. Keep about 20%
+      aside and never tune on it.
+- [ ] **Synthetic ground truth**: once Phase 1 can reproduce the renderer, render
+      known text in documents laid out like the corpus, draw bars the same way,
+      and keep the answers. This tests the whole pipeline at scale.
+- [ ] `bench/run.py` reports coverage (answer in top 1, 5 and 20), how well
+      confidence scores match actual accuracy, and how many candidates fit each
+      bar.
+- [ ] Turn the pytest suite on, and require the benchmark to run on every change.
+
+### 0.5 Timeline and context index (who, when, where)
+Redactions sit in documents with dates. Knowing who was in contact with whom, and
+who was where, around that date narrows the candidates and gives evidence that
+does not depend on pixels.
+- [ ] Build an `events` table of (date and time, people, place, type, source
+      document):
+  - Emails: `emails-slim.parquet` (`sent_at`, sender, to, cc, bcc).
+  - iMessages: `imessage_messages.parquet`.
+  - **Calendar**: calendar entries in phone and device extraction reports in the
+    corpus. Our own sample `EFTA00513855.pdf` lists "Calendar Items, Calls,
+    Contacts, Messages, Notes". This is probably where JCal's data comes from.
+  - **Flights**: flight log documents in the corpus (`document_description
+    ILIKE '%flight%'`), parsed into date, route and passengers. This is probably
+    where JFlights' data comes from.
+  - Contact lists and call logs from the same extraction reports.
+  - Photos: `photos.parquet` + `photo_faces.parquet` + `people.parquet` give a
+    date and the people in each photo.
+- [ ] Give each `events` row a reliability label: structured record, OCR-parsed,
+      or AI-generated description. Never use AI-generated descriptions as
+      evidence, only as search aids.
+- [ ] Used by: the Phase 3 candidate priors, layer 4 of Phase 4 (consistency), and
+      layer 5 (confirmation).
+
+### 0.6 Clean up past claims
+- [ ] Mark `solution_report.txt`, `forensic_report.txt` and the evidence cards as
+      unvalidated. Remove "CONFIRMED" wording until Phase 4 can justify it.
+
+**Exit criteria:** corpus manifest exists, ingestion runs at native resolution,
+the leak report has run over the corpus, and the benchmark has at least 30 real or
+200 synthetic labelled redactions.
+
+---
+
+## Phase 1: Reproduce the renderer exactly
+
+The aim is to re-render visible text lines **pixel-for-pixel**. Then any gap in
+the text can be filled with a candidate and checked against the gray pixels
+around it.
+
+- [ ] Font and size detection by **line pixel overlap**, not single-word width.
+      Port `reference/.../font_detect.py`, but score on gray levels (the source is
+      lossless) rather than black and white. Mask the bars, allow small shifts,
+      try each whole pixel size, and reuse the previous line's font when it scores
+      close.
+- [ ] Identify the **rendering engine**: hinting mode, anti-aliasing style and
+      gamma (for example GDI, FreeType or Core Text). With hinting on, advances
+      snap to whole pixels, so widths come in fixed steps, which is a strong
+      constraint. Collect real fonts (Times New Roman, Arial, Calibri and others)
+      alongside the metric-compatible Liberation fonts. Hinting differs even when
+      metrics match.
+- [ ] Layout model for each line: baseline, left margin, word spacing, and
+      how lines wrap (for example email client width, header fields such as
+      `From:`, `To:` and `Subject:`).
+- [ ] Measure fit as **leftover pixel difference** on visible lines. Target: the
+      median visible line is reproduced to within the size of the image noise.
+
+**Exit criteria:** on held-out visible lines, the re-rendered words line up with
+the page to ±0 px horizontally, and the per-pixel difference is at noise level.
+
+---
+
+## Phase 2: Gap and bar geometry
+
+- [ ] Measure where each bar's edges fall within a pixel (from partial gray edge
+      columns).
+- [ ] **The gap from the layout is the real target, not the bar.** The gap is the
+      distance from the end of the visible text on the left to the start of the
+      visible text on the right. Bars may include padding or cover spaces. Learn
+      how bars relate to the text under them from ground truth (padding, whether
+      spaces are covered, whether bars snap to word edges).
+- [ ] Handle bars at the end of a line, using line wrapping: the next word did
+      not fit, which bounds the width from above or below. Also handle bars that
+      span several lines, merged bars, and lines that are fully redacted.
+- [ ] Classify bars: single name, full name, email address, phone or number, a
+      phrase, or a block.
+
+**Exit criteria:** on the benchmark, the predicted gap width is within ±1 native
+pixel of the true text width for at least 95% of redactions.
+
+---
+
+## Phase 3: Candidate generation (coverage)
+
+- [ ] Measure each candidate's width **together with its neighbours**: measure
+      the left character, candidate and right character together, then subtract the
+      neighbours (as unredact does), using the Phase 1 renderer. Measure
+      in whole-pixel steps when hinting is on.
+- [ ] Candidate sources, in priority order:
+  1. A **person list built from the corpus**: every name that appears unredacted
+     anywhere in the released documents, with the forms it appears in (First
+     Last, Last First, initials, nicknames, email addresses). Sources: jmail
+     `people.parquet`, the sender and recipient fields of `emails-slim.parquet`,
+     and names found in `documents-full` text. Weight each name by how often it
+     appears **in the same thread, batch or date range** as the redaction, using
+     the `events` table from 0.5. For example, for a redacted email recipient,
+     raise the weight of people who emailed, called, flew with or had calendar
+     entries with the sender that week.
+  2. `candidates.csv` (moved into a schema that records where each entry came
+     from).
+  3. Generic first and last name lists, plus email-address patterns
+     (`first.last@`, `flast@` and so on).
+  4. Dictionary words and phrases.
+  5. **Full search** for short gaps: port the Rust branch-and-bound solver from
+     `reference/unredact/unredact-wasm/src/solver/`, with pattern limits such as
+     Capitalized or First Last.
+- [ ] Use format clues: the email header field type, a capital letter after the
+      bar, an apostrophe-s, "a" or "an" before the bar, and punctuation.
+- [ ] Report **how ambiguous each bar is**: how many candidates fit, from each
+      source. A bar with one fitting name is very different from one with 400.
+
+**Exit criteria:** on the benchmark, the answer is among the fitting candidates
+for at least 90% of name redactions (coverage of the candidate set).
+
+---
+
+## Phase 4: Validation (independent evidence, combined into one score)
+
+Each layer gives a score for how much more likely the evidence is if the candidate
+is right than if it is wrong, so the layers can be combined. Each layer is
+calibrated on the benchmark separately before it is trusted.
+
+1. **Layout and width fit**: how likely the measured gap is for this candidate,
+   given the measurement error found in Phase 2. This replaces "% error".
+2. **Pixel evidence**: residual ink at the bar edges, such as the tops of
+   ascenders, the bottoms of descenders, accents, and partly covered edge columns.
+   Render the candidate with the Phase 1 renderer and compare **against a
+   baseline**: random strings of the same width must not match as well. First
+   measure on synthetic data whether this signal exists in the corpus at all.
+3. **Language context**: Claude scores how well the candidate fits the sentence
+   (port `reference/.../llm_validate.py`), plus hard grammar checks such as
+   pronoun gender later in the email, plural agreement, and a/an.
+4. **Consistency across the corpus**: the same person is often redacted many
+   times. A candidate must fit **every** occurrence linked to the same thread,
+   recipient, or repeated phrase, so they are solved together.
+5. **Independent confirmation**: the candidate appears unredacted in another
+   release, in the same thread, or in a public record of the same event. Search
+   for it automatically: for a top candidate, search `documents-full` and
+   `emails.parquet` for the same surrounding sentence with the candidate in
+   place.
+
+- [ ] Combine the layers into a single probability of being right, with prior
+      weights by candidate source. Check on the benchmark that stated confidence
+      matches accuracy.
+- [ ] Evidence levels shown in all outputs:
+  - **Fits**: passes width and layout only.
+  - **Supported**: two or more independent layers agree, and the ambiguity is low.
+  - **Corroborated**: layer 5, independent confirmation. Only this level may be
+    called confirmed.
+
+**Exit criteria:** on the benchmark, results labelled "Supported" are at least 90%
+correct.
+
+---
+
+## Phase 5: Scale and review
+
+- [ ] Batch pipeline over the whole corpus that can resume after interruption,
+      with results in SQLite.
+- [ ] Review interface: overlay a candidate on the page, flip between
+      alternatives, and see each evidence layer. Consider adapting
+      `reference/unredact/unredact/static/`.
+- [ ] Generate evidence cards only from Supported or Corroborated results. Each
+      card shows the ambiguity count and the scores of the runner-up candidates.
+- [ ] Merge the ~45 one-off scripts in `helpers/` into an `unredactron/`
+      package. Archive the rest.
+
+---
+
+## Principles
+
+- **Measure before claiming.** Every confidence number traces back to the
+  benchmark.
+- **Report ambiguity.** "Fits, along with 36 other names" is an honest result.
+  "Match" is not.
+- **Native pixels only.** No enlarged images in any measurement.
+- **Victim protection.** Many redactions in these releases protect victims and
+  minors. Classify bars by likely purpose. Do not try to recover, publish, or
+  share names under redactions that protect victims, and keep internal results
+  for those bars out of shared outputs.
+- **Everything is reproducible**: corpus hashes, pinned dependencies, and saved
+  benchmark runs.
+
+## Order of work
+
+1. `0.1 corpus index`: query jmail with DuckDB and write `corpus/fetch.py`.
+2. `0.2 ingestion`: read the original page images, detect bars, set up SQLite.
+3. `0.3 release comparison`: start with the copies released more than once, which
+   gives the first certain answers. **Milestone: the first verified
+   recovery and a labelled set.**
+4. `0.4 benchmark`: built from 0.3's answers.
+5. `Phase 1 renderer` → `Phase 2 gap` → `Phase 3 candidates` → `Phase 4
+   validation` → `Phase 5 scale`.
+
+Phase 3.1 (the corpus person list), 0.5 (the timeline index) and 4.3 (Claude
+scoring) depend only on the jmail data, so they can run in parallel with Phase 1.

@@ -52,3 +52,9 @@ Thumbs.db
 
 # Logs
 *.log
+
+# Reference repos cloned for study (not part of this project)
+reference/
+
+# Screenshots sent from WSL via shot2vps
+screenshots/

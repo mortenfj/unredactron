@@ -231,6 +231,40 @@ pixel of the true text width for at least 95% of redactions.
 
 ---
 
+## Phase 2.5: Purpose classification gate (before any recovery attempt)
+
+Every bar gets a `purpose` label: `victim_likely`, `non_victim_likely` or
+`uncertain`. **Only `non_victim_likely` bars go to Phases 3 and 4.** The
+others are recorded only by location and size, and no candidates are generated
+for them.
+
+- [ ] Signals that a bar is protecting a victim (any one of these sends the bar to
+      `victim_likely`):
+  - Document type: victim interviews or statements, FBI 302s of victims, Jane
+    Doe and "Victim-N" court filings, police reports, school or medical records,
+    and photos.
+  - Words near the bar: victim, minor, girl, Jane Doe, age, school, massage,
+    recruit, and similar.
+  - The same entity (the same bar width and context, linked across documents) is
+    `victim_likely` anywhere else. Then it is excluded everywhere.
+- [ ] Signals that it is not protecting a victim:
+  - The bar is a sender or recipient in email headers of business, legal,
+    political, financial or scheduling correspondence.
+  - Words near the bar about meetings, transactions, travel with known public
+    figures, or "co-conspirators".
+  - Professional titles or roles nearby (attorney, banker, assistant to, ...).
+- [ ] A separate category, `staff_privacy`: names of law-enforcement agents and
+      government staff, which are typically withheld to protect their privacy.
+      These are not victims, but they are lower priority. The project owner
+      decides whether to include them.
+- [ ] Start with rules plus a Claude classifier. The classifier sees only the
+      visible context, never any candidates. Check its accuracy on a sample
+      labelled by hand. Tune for **few victim bars slipping through**, even if
+      that means skipping more non-victim bars.
+- [ ] The text-level release comparison (0.3) runs the same gate on each
+      recovered span. For spans that are `victim_likely` or `uncertain`, keep only
+      location and length, and discard the text.
+
 ## Phase 3: Candidate generation (coverage)
 
 - [ ] Measure each candidate's width **together with its neighbours**: measure
@@ -325,10 +359,12 @@ correct.
 - **Report ambiguity.** "Fits, along with 36 other names" is an honest result.
   "Match" is not.
 - **Native pixels only.** No enlarged images in any measurement.
-- **Victim protection.** Many redactions in these releases protect victims and
-  minors. Classify bars by likely purpose. Do not try to recover, publish, or
-  share names under redactions that protect victims, and keep internal results
-  for those bars out of shared outputs.
+- **Non-victim redactions only.** We target redactions that hide people other than
+  victims, for example correspondents, associates, staff of public figures, and
+  business contacts. Every bar goes through the purpose classification gate
+  (Phase 2.5) before any candidate is generated. Bars that are likely to protect
+  victims, or are **uncertain**, are skipped, not attempted. Recovered text that
+  later turns out to protect a victim is deleted, not stored.
 - **Everything is reproducible**: corpus hashes, pinned dependencies, and saved
   benchmark runs.
 
@@ -340,7 +376,7 @@ correct.
    gives the first certain answers. **Milestone: the first verified
    recovery and a labelled set.**
 4. `0.4 benchmark`: built from 0.3's answers.
-5. `Phase 1 renderer` → `Phase 2 gap` → `Phase 3 candidates` → `Phase 4
+5. `Phase 1 renderer` → `Phase 2 gap` → `Phase 2.5 purpose gate` → `Phase 3 candidates` → `Phase 4
    validation` → `Phase 5 scale`.
 
 Phase 3.1 (the corpus person list), 0.5 (the timeline index) and 4.3 (Claude

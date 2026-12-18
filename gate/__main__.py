@@ -15,6 +15,7 @@ from collections import Counter
 
 from .classify import PROMPT_VERSION, classify_docs, propagate, reasons_json
 from .context import DEFAULT_DB, connect, jmail_descriptions, load_doc
+from .evaluate import DEFAULT_LABELS
 from .rules import RULE_VERSION, VICTIM_LIKELY
 
 SCHEMA = """
@@ -56,12 +57,19 @@ def main(argv=None) -> int:
     ap.add_argument("--no-llm", action="store_true", help="rules only")
     ap.add_argument("--workers", type=int, default=3, help="parallel GLM calls (max 3)")
     ap.add_argument("--dry-run", action="store_true", help="classify but do not write")
+    ap.add_argument("--effort", choices=["low", "medium", "high"],
+                    help="claude --effort for GLM calls (default: CLI default)")
+    ap.add_argument("--labelled", metavar="CSV", nargs="?", const=str(DEFAULT_LABELS),
+                    help="only the documents in the hand-label file (default data/gate_eval/labels.csv)")
     a = ap.parse_args(argv)
 
     con = connect(a.db)
     ensure_schema(con)
     docs = con.execute("SELECT DISTINCT d.sha256, d.filename FROM documents d "
                        "JOIN bars b ON b.doc_sha256=d.sha256 ORDER BY d.filename").fetchall()
+    if a.labelled:
+        import csv
+        a.doc += sorted({r["doc_sha256"] for r in csv.DictReader(open(a.labelled))})
     if a.doc:
         want = [w.lower().removesuffix(".pdf") for w in a.doc]
         docs = [d for d in docs if any(d[1].lower().removesuffix(".pdf") == w or d[0].startswith(w)
@@ -77,8 +85,8 @@ def main(argv=None) -> int:
 
     client = None
     if not a.no_llm:
-        from llm.client import LLMClient
-        client = LLMClient()
+        from llm.client import ClaudeCodeZaiBackend, LLMClient
+        client = LLMClient(ClaudeCodeZaiBackend(effort=a.effort))
     t0 = time.time()
 
     def progress(n, total):
@@ -96,6 +104,8 @@ def main(argv=None) -> int:
     if not a.dry_run:
         now = time.time()
         model = client.model if client is not None else None
+        if model and a.effort:
+            model = f"{model}@{a.effort}"
         manual = {tuple(r) for r in con.execute(
             "SELECT doc_sha256, page_no, idx FROM bar_purpose WHERE source='manual'")}
         rows = [(d.bar.doc_sha256, d.bar.page_no, d.bar.idx, d.purpose, reasons_json(d), "gate",

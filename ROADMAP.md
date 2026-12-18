@@ -360,6 +360,26 @@ correct.
 
 ---
 
+## Workstream L: AI-in-the-loop jobs
+
+- [ ] `llm/` provides one client for every job that needs a model: the purpose
+      gate (2.5), context scoring (4.3), parsing flight logs and calendars (0.5),
+      and spot-checking name extraction (3.1). The backend is set in config:
+      **GLM via the owner's z.ai plan** (default for bulk jobs) or Claude. Both
+      are reached through standard API formats (z.ai offers OpenAI- and
+      Anthropic-compatible endpoints; check the exact base URL for the plan in
+      z.ai's docs).
+- [ ] Keys live only in `.env` (gitignored): `ZAI_API_KEY`, `ANTHROPIC_API_KEY`.
+      Never in code, logs or chat.
+- [ ] Every call goes into a local, gitignored cache (prompt hash → response) for
+      reproducibility and cost. Batch the calls and respect the plan's rate limits.
+- [ ] Each job records model name and version with its output. The gate and
+      scorer are evaluated on the benchmark for each backend before they are
+      trusted.
+- [ ] What may be sent: visible context only. The purpose gate never sees
+      candidates. Candidates for `victim_likely` and `uncertain` bars are never
+      generated, so they are never sent.
+
 ## Workstream V: Private viewer (tailnet only)
 
 A web app where the project owner can watch and review the work. It starts

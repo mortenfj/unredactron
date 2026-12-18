@@ -287,8 +287,8 @@ Examples:
 
     parser.add_argument('--pdf', type=str, required=True,
                         help='Path to PDF file to analyze')
-    parser.add_argument('--candidates', type=str, default='candidates.csv',
-                        help='Path to CSV file with candidate names (default: candidates.csv)')
+    parser.add_argument('--candidates', type=str, default='data/legacy/candidates.csv',
+                        help='Path to CSV file with candidate names (default: data/legacy/candidates.csv)')
     parser.add_argument('--confidence', type=float, default=90.0,
                         help='Minimum confidence threshold for verification (default: 90.0)')
     parser.add_argument('--dpi', type=int, default=600,

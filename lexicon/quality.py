@@ -30,7 +30,7 @@ def sample(n: int = 100, seed: int = 0, out: Path = OUT, stratum: str | None = N
 
 
 def compare_candidates(out: Path = OUT, csv: Path | None = None) -> dict:
-    csv = csv or ROOT / "candidates.csv"
+    csv = csv or ROOT / "data" / "legacy" / "candidates.csv"
     c = pd.read_csv(csv)
     p = pd.read_parquet(out / "persons.parquet")
     v = pd.read_parquet(out / "variants.parquet")

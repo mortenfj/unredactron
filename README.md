@@ -146,7 +146,7 @@ unredactron/
 │   └── ...                     # 40+ analysis scripts
 ├── files/                      # Put your PDFs here
 ├── fonts/                      # Font library (9 fonts)
-├── candidates.csv              # Suspect database (920 entries)
+├── data/legacy/candidates.csv  # Old suspect list (local only, not in git)
 ├── evidence_cards/             # Generated evidence card images
 ├── CHANGELOG.md                # Version history with timestamps ⭐ NEW
 ├── Makefile                    # Convenient commands

@@ -138,7 +138,7 @@ def doc_honorific_mentions(shards: list[Path]) -> pd.DataFrame:
 
 def candidates_csv_entries(path: Path | None = None) -> pd.DataFrame:
     """Names from the hand-made candidates.csv; 'A/B' entries are split into aliases."""
-    path = path or ROOT / "candidates.csv"
+    path = path or ROOT / "data" / "legacy" / "candidates.csv"
     df = pd.read_csv(path)
     rows = []
     for name, notes in zip(df["name"], df["notes"].fillna("")):

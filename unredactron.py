@@ -20,7 +20,7 @@ from font_profiler import FontProfiler
 # Configuration
 FILE_PATH = "files/EFTA00037366.pdf"
 FONT_PATH = "fonts/fonts/times.ttf"
-CANDIDATES_CSV = "candidates.csv"
+CANDIDATES_CSV = "data/legacy/candidates.csv"
 OUTPUT_DIR = "analysis_output"
 
 def load_candidates(csv_path):

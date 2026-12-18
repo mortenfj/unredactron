@@ -37,7 +37,7 @@ import pandas as pd
 
 from corpus.jmail import ROOT, connect
 
-from .sources import device_reports, emails, flights, imessages, photos
+from .sources import device_reports, emails, flights, imessages, logbooks, photos
 from .sources._names import parse_participant
 
 OUT_DIR = ROOT / "data" / "context"
@@ -69,7 +69,7 @@ def _mention_vocab(people: pd.DataFrame, min_events: int = 5) -> set[str]:
 def build(verbose: bool = True) -> tuple[pd.DataFrame, pd.DataFrame]:
     con = connect()
     parts = []
-    for mod in (emails, imessages, photos, flights):
+    for mod in (emails, imessages, photos, flights, logbooks):
         t = time.time()
         ev, pp = mod.load(con)
         parts.append((ev, pp))

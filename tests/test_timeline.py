@@ -115,3 +115,85 @@ def test_context_for_imessage():
     assert "jeffrey epstein" in set(df["key"])
     assert "steve bannon" not in set(df["key"])  # the query person is excluded
     assert (df["imessage"] > 0).all()
+
+
+# ---------------------------------------------------------------- device report layout (word boxes)
+
+from context.sources import device_layout as dl  # noqa: E402
+from context.sources.device_reports import _participant, parse_layout_date  # noqa: E402
+from context.sources.logbooks import parse_logbook  # noqa: E402
+
+
+def _w(text, x0, fy, h=21.0):
+    return dl.W(text, x0, fy - h / 2, x0 + 6.5 * len(text), fy + h / 2, 0, fy)  # ~Times 16 px
+
+
+def _section(kind, words):
+    return dl.Section(kind, 1, 3, 3, 0, dl.make_lines(words))
+
+
+def test_layout_table_rows_rebuilds_loose_rows():
+    words = [_w("Date", 98, 0), _w("Duration", 153, 0), _w("Summary", 264, 0), _w("Location", 423, 0)]
+    # row 1: date cell over four lines, a two-line summary, all cells vertically centred
+    words += [_w("2018-07-", 78, 33), _w("02", 78, 51), _w("09:00:00", 78, 69), _w("(UTC)", 78, 87),
+              _w("[1]", 47, 60), _w("1", 152, 60), _w("hour", 164, 60), _w("Flight", 219, 51), _w("to", 262, 51),
+              _w("Milan", 219, 69), _w("JFK", 381, 60)]
+    # row 2
+    words += [_w("2018-07-", 78, 109), _w("03", 78, 127), _w("10:00:00", 78, 145), _w("(UTC)", 78, 163),
+              _w("[2]", 47, 136), _w("0", 152, 136), _w("minutes", 164, 136), _w("Call", 219, 136)]
+    # row 3: an undated reminder, anchored on its index cell
+    words += [_w("[3]", 47, 190), _w("0", 152, 190), _w("minutes", 164, 190), _w("Buy", 219, 190),
+              _w("shoes", 250, 190)]
+    sec = _section("calendar items", words)
+    dl.take_header(sec)
+    cols = dl.column_bounds(dl.header_columns(sec.header), [w for ln in sec.lines for w in ln.words])
+    assert [c[0] for c in cols] == ["#", "date", "duration", "summary", "location"]
+    rows = dl.table_rows(sec, cols)
+    assert len(rows) == 3
+    assert rows[0]["summary"] == "Flight to Milan" and rows[0]["location"] == "JFK"
+    assert parse_layout_date(rows[0]["date"]) == (pd.Timestamp("2018-07-02 09:00:00"), "exact")
+    assert rows[1]["summary"] == "Call" and rows[1]["duration"] == "0 minutes"
+    assert rows[2]["date"] == "" and rows[2]["summary"] == "Buy shoes"
+
+
+def test_layout_contact_block_with_bar_over_name():
+    bar = dl.W(dl.BAR, 148, 90, 300, 132, 0, 111.0)  # one bar over the First and Last values
+    words = [_w("Source", 47, 0), _w("Device", 99, 0), _w("NYC024328.aff4/Macintosh", 148, 0), _w("HD", 340, 0),
+             _w("SourceType", 56, 22), _w("Mac", 148, 22), _w("AddressBook", 180, 22),
+             _w("First", 80, 100), _w("Last", 80, 122), bar,
+             _w("Creation", 40, 144), _w("Date", 108, 144), _w("2017-11-09", 148, 144), _w("02:38:47", 240, 144),
+             _w("ID", 87, 166), _w("6656", 148, 166)]
+    sec = _section("contacts", words)
+    (rec,) = dl.contact_blocks(sec)
+    assert rec["first"] == dl.BAR and rec["last"] == dl.BAR
+    assert rec["sourcetype"] == "Mac AddressBook" and rec["creation date"].startswith("2017-11-09")
+
+
+def test_layout_dates_and_participants():
+    assert parse_layout_date("2019-04-10 13:19:22(UTC)") == (pd.Timestamp("2019-04-10 13:19:22"), "exact")
+    assert parse_layout_date("█ 00:00:00 (UTC)") == (None, "none")  # redacted date stays unknown
+    assert parse_layout_date("2015-02-30 00:00:00") == (None, "none")
+    assert _participant("Jane Example ( █ )") == ("Jane Example", False)  # the number is dropped
+    assert _participant("█ (█)") == ("█", True)
+    assert _participant("( █ )") == ("█", True)
+    assert _participant("<Encrypted Blob> ( <Encr ypted Blob> )") is None
+    assert _participant("Unknown") is None
+
+
+LOGBOOK = """<table><tr><th>Date
+19
+2003
+FEB</th><th>Aircraft Make and Model</th><th>Aircraft Identification Mark</th><th>From</th><th>To</th>
+<th>Remarks, Procedures, Maneuvers, Endorsements</th></tr>
+<tr><td>MAR 4</td><td>B-727-31H</td><td>N908JE</td><td>PBI</td><td>JFK</td><td>187 JE, GM</td></tr>
+<tr><td>6</td><td>"</td><td>"</td><td>JFK</td><td>тев</td><td>188 JE, [ ]</td></tr>
+</table>"""
+
+
+def test_parse_logbook_prototype():
+    a, b = parse_logbook("doc5", LOGBOOK)
+    assert a["ts"] == pd.Timestamp("2003-03-04") and a["ts_precision"] == "day"
+    assert a["place"] == "PBI->JFK" and a["tail"] == "N908JE"
+    assert a["initials"] == ["JE", "GM"]  # raw strings, never resolved to names
+    assert b["ts"] == pd.Timestamp("2003-03-06") and b["tail"] == "N908JE"  # ditto marks repeat
+    assert b["place"] == "JFK->TEB" and b["n_red"] == 1

@@ -71,3 +71,6 @@ corpus/pdfs/
 .env.*
 viewer/local.toml
 *.local.toml
+
+# Local session resume notes
+resume.md

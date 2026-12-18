@@ -360,22 +360,28 @@ correct.
 
 ---
 
-## Workstream L: AI-in-the-loop jobs
+## Workstream L: AI-in-the-loop jobs (z.ai GLM only)
 
 - [ ] `llm/` provides one client for every job that needs a model: the purpose
       gate (2.5), context scoring (4.3), parsing flight logs and calendars (0.5),
-      and spot-checking name extraction (3.1). The backend is set in config:
-      **GLM via the owner's z.ai plan** (default for bulk jobs) or Claude. Both
-      are reached through standard API formats (z.ai offers OpenAI- and
-      Anthropic-compatible endpoints; check the exact base URL for the plan in
-      z.ai's docs).
-- [ ] Keys live only in `.env` (gitignored): `ZAI_API_KEY`, `ANTHROPIC_API_KEY`.
-      Never in code, logs or chat.
-- [ ] Every call goes into a local, gitignored cache (prompt hash → response) for
-      reproducibility and cost. Batch the calls and respect the plan's rate limits.
-- [ ] Each job records model name and version with its output. The gate and
-      scorer are evaluated on the benchmark for each backend before they are
-      trusted.
+      and spot-checking name extraction (3.1).
+- [ ] **Backend: GLM-5.4 on the owner's z.ai GLM Coding Plan. Never the Anthropic
+      API (no Anthropic API costs).**
+- [ ] **Follow the plan's usage policy**: the plan may only be used inside
+      officially supported tools, and Claude Code is one. So jobs run as
+      **headless Claude Code** (`claude -p --output-format json`) with
+      `ANTHROPIC_BASE_URL=https://api.z.ai/api/anthropic`,
+      `ANTHROPIC_AUTH_TOKEN=$ZAI_API_KEY`, `--model glm-5.4`, and
+      `ANTHROPIC_API_KEY` unset. Verified working on 2026-12-18. Do not
+      call `/api/coding/paas/v4` from our own scripts, and do not use
+      `/api/paas/v4`, which bills account balance.
+- [ ] Respect the plan's concurrency limits: a small worker pool, backoff on
+      429 errors, and running large batches off-peak.
+- [ ] Keys live only in `.env` (gitignored, chmod 600). Never in code, logs or chat.
+- [ ] Every call goes into a local, gitignored cache (prompt hash → response),
+      for reproducibility and to save quota.
+- [ ] Each job records the model with its output. The gate and the scorer are
+      evaluated on the benchmark before they are trusted.
 - [ ] What may be sent: visible context only. The purpose gate never sees
       candidates. Candidates for `victim_likely` and `uncertain` bars are never
       generated, so they are never sent.

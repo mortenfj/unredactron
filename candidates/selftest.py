@@ -1,6 +1,7 @@
 """Corpus self-test for candidate generation: hide VISIBLE text, check that the truth still fits.
 
     uv run python -m candidates.selftest --n 200         # aggregate numbers only
+    uv run python -m candidates.selftest --e2e --n 300   # end-to-end pipeline test (candidates.e2e)
 
 Default source ("fit"): spans of 1-2 words inside well-fitted text runs (render.autofit output,
 quality exact/good); the truth is the fitted, OCR-corrected text, and its true pens are recorded.
@@ -275,7 +276,21 @@ def main(argv=None) -> None:
                          "bench: ink box + random padding like the synthetic benchmark")
     ap.add_argument("--source", choices=["fit", "ocr"], default="fit",
                     help="fit: spans of well-fitted runs, truth = fitted text (default); ocr: OCR emails/names")
+    ap.add_argument("--e2e", action="store_true", help="end-to-end pipeline self-test (candidates.e2e)")
+    ap.add_argument("--shard", default="0/1", help="e2e: i/n, run every n-th sample")
+    ap.add_argument("--summarize", action="store_true", help="e2e: merge shard rows and print the report")
+    ap.add_argument("--n-rerank", type=int, help="e2e: pixel-scored nearest fits per bar")
+    ap.add_argument("--tag", default="", help="e2e: row file tag")
     a = ap.parse_args(argv)
+    if a.e2e:
+        from . import e2e
+        from .generate import N_RERANK
+        if not a.summarize:
+            i, k = (int(x) for x in a.shard.split("/"))
+            e2e.run(a.n, a.seed, (i, k), n_rerank=a.n_rerank or N_RERANK, tag=a.tag)
+        if a.summarize or a.shard == "0/1":
+            e2e.report(a.tag)
+        return
     run(a.n, a.seed, source=a.source, style=a.style)
 
 

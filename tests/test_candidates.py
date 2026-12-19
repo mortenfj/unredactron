@@ -227,3 +227,43 @@ def test_rank_score_pixels_order_within_tier():
     s3 = rank_score(err, 0.2, np.array([4.0, 0.0, 0.0]), [0] * 3, [1, 1, 1], [False] * 3, [False] * 3,
                     {**w, "pixels": 0.0})
     assert s3[0] == s3[1]           # pixel weight 0 switches the pixel term off
+
+
+def test_e2e_split_is_fixed_by_document():
+    from candidates.e2e import split_of
+    shas = [f"{i:064x}" for i in range(400)]
+    a = [split_of(s) for s in shas]
+    assert a == [split_of(s) for s in shas]
+    assert 150 < a.count("tune") < 250
+
+
+def test_leave_doc_out_view(monkeypatch):
+    from candidates import loo as L
+    v = pd.DataFrame({"person_key": ["oswin pell", "tavi quorne", "tavi quorne"],
+                      "variant": ["Oswin Pell", "Tavi Quorne", "T. Quorne"],
+                      "variant_key": ["oswin pell", "tavi quorne", "t. quorne"],
+                      "kind": ["full", "full", "initial_last"], "attested": [True, True, False],
+                      "n_total": [3, 1, 0], "n_text_docs": [2, 1, 0]})
+    pl = P.Pool(["Oswin Pell", "Tavi Quorne", "T. Quorne"], np.array(["lexicon", "lexicon", "lexicon_generated"], object),
+                np.array(["oswin pell", "tavi quorne", "tavi quorne"], object), np.array([3.0, 1.0, 0.1]),
+                np.array([2, 1, 0]), np.array(["oswin pell", "tavi quorne", "tavi quorne"], object))
+    occ = pd.DataFrame({"doc": ["00000001", "00000001", "00000002"],
+                        "variant_key": ["oswin pell", "tavi quorne", "oswin pell"], "n": [2, 1, 1]})
+    ment = pd.DataFrame({"doc": [], "person_key": [], "variant_key": [], "n": []})
+    monkeypatch.setattr(L, "_variants", lambda: v)
+    monkeypatch.setattr(L, "_text_occ", lambda: (occ, occ.groupby("doc").indices))
+    monkeypatch.setattr(L, "_mentions", lambda: (ment, {}))
+    monkeypatch.setattr(P, "pool", lambda slot, lex=None: pl)
+    L._sources.cache_clear()
+    L._word_index.cache_clear()
+    try:
+        a = L.view("name", "EFTA00000001.pdf")
+        b = L.view("name", "vol00009-efta00000003-pdf")
+    finally:
+        L._sources.cache_clear()
+        L._word_index.cache_clear()
+    # attested only in the test doc -> dropped, and the person's generated forms with it
+    assert a.keep.tolist() == [True, False, False]
+    assert a.n_docs[0] == 1 and a.prior[0] == 1.0
+    assert b.keep.all() and b.n_docs.tolist() == [2, 1, 0]
+    assert L.doc_key("vol00009-efta00000003-pdf") == "EFTA00000003"

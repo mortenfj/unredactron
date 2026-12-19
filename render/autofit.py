@@ -402,10 +402,52 @@ class PageFitter:
                 continue
             col_masked = sub.mean(axis=0) > 0.5
             if col_masked.mean() > 0.4:
-                continue  # OCR text read off a redaction bar
+                # OCR text read off a redaction bar; keep only punctuation that the token carries
+                # outside the bar ("[bar]," / "([bar]"): it anchors the hidden text's edge
+                out.extend(self._punct_outside(w, col_masked, x0))
+                continue
             if all(c in JUNK for c in w.text):
                 continue
             out.append(w)
+        return out
+
+    def _punct_outside(self, w: OWord, col_masked: np.ndarray, x0: int) -> list[OWord]:
+        """Words for trailing and/or leading punctuation of a token that straddles a bar
+        ("[bar],", "([bar]", "<[bar]>"), where the unmasked part of the token box on that side
+        holds ink. Letters are never kept (a partly covered letter is ambiguous)."""
+        t = w.text.strip()
+        out: list[OWord] = []
+        m_end = re.search(r"[,.;:)!?>\]'\"\u2019\u201d]+$", t)
+        m_beg = re.match(r"^[(<\['\"\u2018\u201c]+", t)
+        cols = np.flatnonzero(~col_masked)
+        if not len(cols):
+            return out
+        y0, y1 = int(w.y0), int(math.ceil(w.y1))
+        if re.fullmatch(r"[,.;:)(!?<>\[\]'\"\u2018\u2019\u201c\u201d]+", t):
+            # a punctuation-only token mostly under the bar's (dilated) mask: keep its uncovered
+            # columns if they hold ink, on whichever side of the bar they lie
+            xa, xb = x0 + int(cols[0]), x0 + int(cols[-1]) + 1
+            if xb - xa >= 1 and (self.p.gray[max(0, y0):y1, xa:xb] < 128).any():
+                out.append(OWord(-(abs(w.idx) * 4 + 3), t, float(max(w.x0, xa)), w.y0, float(min(w.x1, xb)),
+                                 w.y1, w.line_id))
+            return out
+        y0, y1 = int(w.y0), int(math.ceil(w.y1))
+        if m_end and m_end.end() - m_end.start() < len(t) and cols[-1] == len(col_masked) - 1:
+            run_start = cols[-1]
+            while run_start - 1 >= 0 and not col_masked[run_start - 1]:
+                run_start -= 1
+            if run_start > 0:  # the visible part lies right of masked columns
+                xa = x0 + run_start
+                if (self.p.gray[max(0, y0):y1, xa:int(math.ceil(w.x1))] < 128).any():
+                    out.append(OWord(-(abs(w.idx) * 4 + 1), m_end.group(0), float(xa), w.y0, w.x1, w.y1, w.line_id))
+        if m_beg and m_beg.end() < len(t) and cols[0] == 0:
+            run_end = cols[0]
+            while run_end + 1 < len(col_masked) and not col_masked[run_end + 1]:
+                run_end += 1
+            if run_end < len(col_masked) - 1:
+                xb = x0 + run_end + 1
+                if (self.p.gray[max(0, y0):y1, max(0, int(math.floor(w.x0))):xb] < 128).any():
+                    out.insert(0, OWord(-(abs(w.idx) * 4 + 2), m_beg.group(0), w.x0, w.y0, float(xb), w.y1, w.line_id))
         return out
 
     def cols_for(self, ws: list[OWord], i: int, j: int | None = None) -> tuple[float, float]:

@@ -116,3 +116,54 @@ def test_left_padding_readings():
     assert left_padding(100.0, 100.0, sp, False) == 0.0     # bar covers the space
     assert left_padding(99.0, 100.0, sp, True) == 1.0       # line start: padding past the margin
     assert left_padding(110.0, 100.0, sp, False) is None    # fits neither reading
+
+
+def test_straddling_punctuation_kept_as_visible_word():
+    """'[bar],' read by OCR as one token: the comma outside the bar becomes a visible word."""
+    import numpy as np
+    from render.autofit import DBPage, OWord, PageFitter
+    from render.engine import ENGINES
+    from render.autofit import spec_for
+    from dataclasses import replace
+    spec = spec_for("times", 16.0)
+    r = ENGINES["freetype"].render_line("Dear Harold Quimby, thanks", replace(spec), (10.0, 30))
+    gray = np.full((50, 300), 255.0)
+    h, w = r.coverage.shape
+    gray[r.top:r.top + h, r.left:r.left + w] *= 1.0 - r.coverage
+    gray = np.round(gray).astype(np.uint8)
+    pens = r.pens
+    text = "Dear Harold Quimby, thanks"
+    i0, i1 = text.index("Harold"), text.index(",")
+    x0, x1 = int(np.floor(pens[i0])), int(np.ceil(pens[i1]))
+    gray[18:36, x0:x1] = 0                                   # bar over "Harold Quimby", comma visible
+    words = [OWord(0, "Dear", pens[0], 18, pens[4], 36, 0),
+             OWord(1, "XXXXXXXX,", pens[i0], 18, pens[i1 + 1] + 1, 36, 0),   # OCR token straddling the bar
+             OWord(2, "thanks", pens[i1 + 2], 18, pens[-1], 36, 0)]
+    pf = PageFitter(DBPage("", "", 0, gray, words, [], "DeviceGray"))
+    vis = pf.visible_words(words)
+    texts = [w.text for w in vis]
+    assert texts == ["Dear", ",", "thanks"]
+    comma = vis[1]
+    assert comma.idx < 0 and comma.x0 >= x1 - 1
+
+
+def test_straddling_angle_brackets_both_sides():
+    """'<[bar]>' read by OCR as one token: both brackets stay visible anchors."""
+    import numpy as np
+    from render.autofit import DBPage, OWord, PageFitter, spec_for
+    from render.engine import ENGINES
+    text = "To: Harold <hq@example.com> today"
+    r = ENGINES["freetype"].render_line(text, spec_for("times", 16.0), (10.0, 30))
+    gray = np.full((50, 400), 255.0)
+    h, w = r.coverage.shape
+    gray[r.top:r.top + h, r.left:r.left + w] *= 1.0 - r.coverage
+    gray = np.round(gray).astype(np.uint8)
+    pens = r.pens
+    a, b = text.index("<"), text.index(">")
+    x0, x1 = int(np.ceil(pens[a + 1])) + 1, int(np.floor(pens[b])) - 1
+    gray[18:36, x0:x1] = 0
+    words = [OWord(0, "To:", pens[0], 18, pens[3], 36, 0), OWord(1, "Harold", pens[4], 18, pens[10], 36, 0),
+             OWord(2, "<XXXXXXXXXXXX>", pens[a], 18, pens[b + 1] + 1, 36, 0),
+             OWord(3, "today", pens[b + 2], 18, pens[-1], 36, 0)]
+    vis = PageFitter(DBPage("", "", 0, gray, words, [], "DeviceGray")).visible_words(words)
+    assert [v.text for v in vis] == ["To:", "Harold", "<", ">", "today"]

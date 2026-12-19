@@ -100,6 +100,12 @@ def _lev_le(a: str, b: str, k: int) -> bool:
     return prev[-1] <= k
 
 
+def _doubled_token(name: str) -> bool:
+    """'David Mitchell Mitchell': OCR or header parsing doubled a token."""
+    toks = name.lower().split()
+    return any(a == b for a, b in zip(toks, toks[1:]))
+
+
 def drop_ocr_noise(att: pd.DataFrame, ratio: float = 20.0, k: int = 2) -> pd.DataFrame:
     """Drop attested addresses that are OCR garbles: a local part with a doubled run, or a near
     copy (edit distance <= k) of an address at the same domain seen >= ratio times more often
@@ -170,7 +176,8 @@ def pool(slot: str, lex: Path = LEX) -> Pool:
 def build_pool(slot: str, lex: Path = LEX) -> Pool:
     v = _with_prior(_variants(lex))
     if slot == "name":
-        return _dedupe(v[v.kind.isin(NAME_KINDS)])
+        nm = v[v.kind.isin(NAME_KINDS)]
+        return _dedupe(nm[~nm.variant.map(_doubled_token)])
     if slot == "email_local":
         loc = v[(v.kind == "email_local_generated") | ((v.kind == "email_local") & ~v.variant.map(lambda x: bool(REPEAT_RE.search(x))))]
         att = drop_ocr_noise(v[v.kind == "email"]).assign(variant=lambda d: d.variant.str.split("@").str[0])

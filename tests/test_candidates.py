@@ -176,3 +176,19 @@ def test_pool_cache_roundtrip(tmp_path, monkeypatch):
         assert pl.words == ref.words
         for f in ("source", "person", "prior", "n_docs", "owners"):
             assert getattr(pl, f).tolist() == getattr(ref, f).tolist(), f
+
+
+def test_audit_flags(monkeypatch):
+    import candidates.audit as A
+    idx = ({"dana.vale@mail.test": 400, "ho1idayhq@mail.test": 3, "holidayhq@mail.test": 900},
+           {"mail.test": [("dana.vale", 400), ("ho1idayhq", 3), ("holidayhq", 900)]},
+           {"dana.vale": {"mail.test"}, "ho1idayhq": {"mail.test"}, "holidayhq": {"mail.test"}})
+    monkeypatch.setattr(A, "_email_index", lambda: idx)
+    monkeypatch.setattr(A, "_tlds", lambda: frozenset({"test", "com"}))
+    seen = {"n_docs": 5, "person": "p", "source": "lexicon"}
+    assert "garbled" in A.flags("ho1idayhq@mail.test", "email", seen)            # near copy of a 300x commoner address
+    assert "garbled" not in A.flags("dana-vale@mail.test", "email", {"n_docs": 0})  # generated format guess
+    assert "garbled" in A.flags("dana@mail.corn", "email", seen)                  # unknown TLD
+    assert "domain_mismatch" in A.flags("dana.vale@other.com", "email", {"n_docs": 0})
+    assert "garbled" in A.flags("Dana Vale Vale", "name", seen)
+    assert A.flags("Dana Vale", "name", seen) == set()

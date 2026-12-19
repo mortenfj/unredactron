@@ -7,6 +7,9 @@ reliability:
                    Use as a lead, not as evidence.
   ai_description - taken from AI-written document descriptions. Search aid ONLY;
                    never evidence. (No loader currently emits this.)
+  llm_parsed     - transcribed from document text by an LLM (context.sources.llm_parse,
+                   z.ai GLM). Kept apart from ocr_parsed until its agreement with the
+                   rule parsers is judged; NOT in timeline.EVIDENCE_RELIABILITY yet.
 
 ts_precision: exact (to the minute/second), day, month, none (no usable date).
 """
@@ -20,7 +23,7 @@ EVENT_COLUMNS = [
 ]
 PEOPLE_COLUMNS = ["event_id", "role", "raw", "name_key", "email_key", "redacted"]
 KINDS = {"email", "imessage", "photo", "flight", "calendar", "call", "contact"}
-RELIABILITY = {"structured", "ocr_parsed", "ml_inferred", "ai_description"}
+RELIABILITY = {"structured", "ocr_parsed", "ml_inferred", "ai_description", "llm_parsed"}
 PRECISION = {"exact", "day", "month", "none"}
 
 MIN_TS = pd.Timestamp("1980-01-01")

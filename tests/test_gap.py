@@ -116,6 +116,8 @@ def test_left_padding_readings():
     assert left_padding(100.0, 100.0, sp, False) == 0.0     # bar covers the space
     assert left_padding(99.0, 100.0, sp, True) == 1.0       # line start: padding past the margin
     assert left_padding(110.0, 100.0, sp, False) is None    # fits neither reading
+    assert left_padding(101.5, 100.0, sp, False) == 2.5     # padded by more than half a space: still after the space
+    assert left_padding(101.5, 100.0, sp, False, kern_space=-0.5) == 2.0   # kerning before the space
 
 
 def test_straddling_punctuation_kept_as_visible_word():

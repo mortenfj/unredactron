@@ -122,18 +122,23 @@ def _lines_for_bar(st: PageState, bar: dict) -> list[int]:
     return lids
 
 
-def left_padding(bar_x0: float, left_pen: float, space_px: float, no_space: bool) -> float | None:
+def left_padding(bar_x0: float, left_pen: float, space_px: float, no_space: bool,
+                 kern_space: float = 0.0) -> float | None:
     """How far the bar extends left of the hidden text's first pen (positive = wider than the text).
 
-    left_pen is the pen after the visible text (or the margin/column start when no_space). When
-    text precedes the bar, the hidden text starts one space later unless the bar covers that space
-    (it then starts near left_pen). Returns None when the bar edge fits neither reading.
+    left_pen is the pen after the visible text (or the margin/column start when no_space). Whether
+    a space separates visible and hidden text is decided by the TEXT (no_space: column start, or
+    the visible text ends with an opening bracket/quote/@), not by the bar edge: a bar padded by
+    more than half a space would otherwise be read as covering the space. Only when the space
+    reading gives an impossible padding is the no-space reading tried. None when neither fits.
     """
     lead = bar_x0 - left_pen
-    if not no_space and lead > 0.5 * space_px:
-        pad = space_px - lead
-    else:
+    if no_space:
         pad = -lead
+    else:
+        pad = space_px + kern_space - lead
+        if not (-0.75 <= pad <= 3.5) and -0.75 <= -lead <= 3.5:
+            pad = -lead          # the bar covers the space (or there is none)
     return pad if -0.75 <= pad <= 3.5 else None
 
 
@@ -172,7 +177,10 @@ def estimate(page, bar: dict) -> dict | None:
         else:
             L, sig_l = geom["x0"] + pad["left"], pad["sigma"]
     if R is None:
-        pad_l = left_padding(geom["x0"], L, sp, prefix == "") if left_known else None
+        lc = g.get("left_char") or ""
+        no_space = prefix == "" or (lc != "" and lc in "<\"'([\u201c\u2018@/")
+        pad_l = left_padding(geom["x0"], L, sp, no_space,
+                             0.0 if prefix == "" else (g.get("kern_left_space") or 0.0)) if left_known else None
         if pad_l is not None:
             # bars are drawn with the same padding on both sides (corpus: none on either side)
             R, sig_r = geom["x1"] - pad_l, 0.5
@@ -181,7 +189,7 @@ def estimate(page, bar: dict) -> dict | None:
     sigma = math.sqrt(sig_l ** 2 + sig_r ** 2) + 0.05
     out = {"left_px": L, "right_px": R if g["right_pen"] is not None else None,
             "width_px": R - L, "sigma_px": sigma, "status": g["status"], "likely_spaces": g["likely_spaces"],
-            "space_px": sp}
+            "space_px": sp, "font": g.get("font"), "size_px": g.get("size_px")}
     if prefix is not None:
         out["prefix"] = prefix
     return out

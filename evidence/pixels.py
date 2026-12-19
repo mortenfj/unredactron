@@ -109,7 +109,9 @@ class LineContext:
     right_char: str | None = None     # first visible character after the gap (kerning)
     runs: list = field(default_factory=list)   # [(text, origin_x[, spec])] visible runs (static layer)
     exclude_boxes: list = field(default_factory=list)  # [(x0, y0, x1, y1)] ink to ignore (other lines/bars)
-    sigma: float = 0.5                # 1-sigma of the anchors (px)
+    sigma: float = 0.5                # 1-sigma of the anchors (px), when no per-side value is known
+    sigma_left: float | None = None   # 1-sigma of left_pen alone (from its run's fit), None = sigma
+    sigma_right: float | None = None  # 1-sigma of right_pen alone
     baseline_source: str = "run"      # run (fitted visible text) | bar (guessed from the bar's bottom edge)
     quality: str | None = None        # worst autofit quality of the neighbour runs: exact | good | fair | poor
 
@@ -250,14 +252,20 @@ def make_scene(gray: np.ndarray, bar: dict, ctx: LineContext, geom: dict | None 
 
 def anchors(ctx: LineContext, hid: Hidden, geom: dict) -> list[float]:
     """Start-pen hypotheses for the hidden text."""
+    return [a for a, _ in anchors_sd(ctx, hid, geom, ctx.sigma)]
+
+
+def anchors_sd(ctx: LineContext, hid: Hidden, geom: dict, sigma: float) -> list[tuple[float, float]]:
+    """(start pen, sd) per anchor: each side's own uncertainty when known (a left pen fitted
+    exactly pins the start even when the right end is only inferred from the bar edge), else sigma."""
     out = []
     if ctx.left_pen is not None:
-        out.append(ctx.left_pen + hid.lead)
+        out.append((ctx.left_pen + hid.lead, ctx.sigma_left if ctx.sigma_left is not None else sigma))
     if ctx.right_pen is not None:
-        out.append(ctx.right_pen - hid.width)
+        out.append((ctx.right_pen - hid.width, ctx.sigma_right if ctx.sigma_right is not None else sigma))
     if not out:  # no anchor at all: the bar's left edge
-        out.append(geom["x0"])
-    return out
+        out.append((geom["x0"], sigma))
+    return [(a, max(sd, START_SD_FLOOR)) for a, sd in out]
 
 
 def predict(scene: Scene, hid: Hidden, start: float) -> np.ndarray:
@@ -274,12 +282,13 @@ def loglik_curve(scene: Scene, hid: Hidden, noise: NoiseModel, sigma: float | No
     The prior is an equal mixture of Gaussians around the anchors (sd = max(sigma, START_SD_FLOOR)); renders
     are shared between starts whose quantised glyph pens coincide."""
     sd = max(sigma if sigma is not None else scene.ctx.sigma, START_SD_FLOOR)
-    an = anchors(scene.ctx, hid, scene.geom)
-    r = min(max(3 * sd, START_MIN_RANGE), 3.0)
-    lo = math.floor((min(an) - r) / STEP) * STEP
-    hi = math.ceil((max(an) + r) / STEP) * STEP
+    asd = anchors_sd(scene.ctx, hid, scene.geom, sd)
+    rr = [min(max(3 * s, START_MIN_RANGE), 3.0) for _, s in asd]
+    lo = math.floor(min(a - r for (a, _), r in zip(asd, rr)) / STEP) * STEP
+    hi = math.ceil(max(a + r for (a, _), r in zip(asd, rr)) / STEP) * STEP
     starts = np.arange(lo, hi + STEP / 2, STEP)
-    lp = np.logaddexp.reduce([-0.5 * ((starts - a) / sd) ** 2 for a in an], axis=0)
+    # equal-weight mixture of normalised Gaussians around the anchors
+    lp = np.logaddexp.reduce([-0.5 * ((starts - a) / s) ** 2 - math.log(s) for a, s in asd], axis=0)
     lp -= np.logaddexp.reduce(lp)
     q = scene.ctx.spec.subpixel
     m = scene.mask
@@ -366,6 +375,12 @@ def score_scene(scene: Scene, candidates: list[str], prefix: str = "", suffix: s
             gap_px = float(np.median(ws)) if ws else scene.geom["x1"] - scene.geom["x0"]
         rs = random_strings(candidates, gap_px, scene.ctx.spec, prefix, suffix, n_baseline, seed,
                             right_char=scene.ctx.right_char)
+        if len(rs) < n_baseline // 2 and res:
+            # fixed-pitch fonts (or a gap far from any reachable width): match the candidates' own
+            # median width, a little looser, so there is a baseline at all
+            wmed = float(np.median([r["width"] for r in res]))
+            rs += random_strings(candidates, wmed, scene.ctx.spec, prefix, suffix, n_baseline - len(rs),
+                                 seed + 1, tol=0.6, right_char=scene.ctx.right_char)
         bl = [score_text(scene, prefix + s + suffix, noise, sigma)["loglik"] for s in rs]
         if bl:
             base = {"n": len(bl), "loglik": _logmeanexp(bl), "sd": float(np.std(bl)), "lls": bl, "strings": rs}
@@ -418,14 +433,15 @@ def best_scene(page_gray, bar, ctx: LineContext, candidates, prefix="", suffix="
 
 
 # --------------------------------------------------------------------------- context from a page
-def context_from_page(page, bar: dict, est: dict | None = None) -> LineContext | None:
+def context_from_page(page, bar: dict, est: dict | None = None, font: str | None = None) -> LineContext | None:
     """LineContext for a bar on an ingest PageData / DBPage, from the gap estimator's line fits.
 
     Calls gap.measure.estimate (cached per page) if est is None, then reads the fitted runs of the
-    bar's line from the estimator's page cache (no refit)."""
+    bar's line from the estimator's page cache (no refit). font: the hidden text's face (default: the
+    estimator's, with a bold header label's regular pair)."""
     from gap import measure as GM
     from gap.model import run_entries
-    from render.autofit import FONTS, spec_for
+    from render.autofit import spec_for
 
     if est is None:
         est = GM.estimate(page, bar)
@@ -437,7 +453,8 @@ def context_from_page(page, bar: dict, est: dict | None = None) -> LineContext |
     x, y, w, h = int(bar["x"]), int(bar["y"]), int(bar["w"]), int(bar["h"])
     lids = GM._lines_for_bar(st, bar)
     runs = run_entries(st.runs_for(lids)) if lids else []
-    font, size = est.get("font"), est.get("size_px")
+    fixed_font = font is not None
+    font, size = (font or est.get("font")), est.get("size_px")
     if not font:
         # nothing fitted on the bar's line (whole hidden line): the page's dominant regular face
         specs = sorted(((n, k) for k, n in (st.ensure_fitter().page_specs or {}).items()
@@ -448,11 +465,17 @@ def context_from_page(page, bar: dict, est: dict | None = None) -> LineContext |
     size = float(size)
     geom_x0, geom_x1 = x, x + w
     on = [r for r in runs if abs(float(r["size_px"]) - size) < 1e-3 and y - 4 <= r["baseline"] <= y + h + 6]
-    left = [r for r in on if r["pen_end"] <= geom_x0 + 1.5]
-    right = [r for r in on if r["pen_start"] >= geom_x1 - 1.5]
+    # neighbours as gap.model takes them: within 3 em of the bar
+    left = [r for r in on if r["pen_end"] <= geom_x0 + 1.5 and geom_x0 - r["pen_end"] < 3 * size]
+    right = [r for r in on if r["pen_start"] >= geom_x1 - 1.5 and r["pen_start"] - geom_x1 < 3 * size]
     lr = max(left, key=lambda r: r["pen_end"]) if left else None
     rr = min(right, key=lambda r: r["pen_start"]) if right else None
     ref = lr or rr or (on[0] if on else None)
+    if lr is not None and rr is not None and int(lr["baseline"]) != int(rr["baseline"]):
+        # disagreeing neighbours: trust the better fit, then the nearer one
+        from gap.model import QUALITY_PENALTY as _QP
+        ref = min((lr, rr), key=lambda r: (_QP.get(r.get("quality"), 9.0),
+                                            geom_x0 - r["pen_end"] if r is lr else r["pen_start"] - geom_x1))
     if ref is not None:
         base, base_src = int(ref["baseline"]), "run"
     else:
@@ -462,11 +485,11 @@ def context_from_page(page, bar: dict, est: dict | None = None) -> LineContext |
         base, base_src = int(round(geom["y1"] - 0.2115 * size)), "bar"
     # header lines: the estimator may take its font from a bold label ("To:"); values are set in the
     # regular face of the same family
-    if lr is not None and lr["text"].rstrip().endswith(":") and font.endswith("_bold"):
-        if rr is not None and not rr["font"].endswith("_bold"):
+    if not fixed_font and lr is not None and lr["text"].rstrip().endswith(":") and is_bold(font):
+        if rr is not None and not is_bold(rr["font"]):
             font = rr["font"]
-        elif font[:-5] in FONTS:
-            font = font[:-5]
+        else:
+            font = regular_of(font) or font
     spec = spec_for(font, size)
     vis = []
     for r in (lr, rr):
@@ -491,27 +514,51 @@ def context_from_page(page, bar: dict, est: dict | None = None) -> LineContext |
     order = ["exact", "good", "fair", "poor"]
     qs = [r.get("quality") for r in (lr, rr) if r is not None and r.get("quality") in order]
     quality = max(qs, key=order.index) if qs else None
+    # per-side anchor sd, as gap.model/gap.measure derive it (half the run's feasible origin interval
+    # plus a quality penalty, halved), when the pen really comes from that run
+    from gap.model import QUALITY_PENALTY as QP
+    absorbed = est.get("absorbed") or {}
+
+    def side_sd(r, pen, key, side):
+        if r is None or pen is None or r.get("quality") not in QP or r.get("iv") is None:
+            return None
+        if abs(r[key] - pen) > 1e-6 and side not in absorbed:
+            return None
+        return (float(r["iv"]) / 2 + QP[r["quality"]]) / 2
     return LineContext(spec=spec, baseline=base, left_pen=L, right_pen=R, left_char=left_char,
                        right_char=right_char, runs=vis, exclude_boxes=ex,
-                       sigma=float(est.get("sigma_px") or 0.5), baseline_source=base_src, quality=quality)
+                       sigma=float(est.get("sigma_px") or 0.5), baseline_source=base_src, quality=quality,
+                       sigma_left=side_sd(lr, L, "pen_end", "left"), sigma_right=side_sd(rr, R, "pen_start", "right"))
 
 
 METHOD = "pixels-v1"
 
 
+def is_bold(font: str | None) -> bool:
+    return bool(font) and "bold" in font
+
+
+def regular_of(font: str | None) -> str | None:
+    """Regular face paired with a bold one (render.autofit.BOLD_PAIR), None if there is none."""
+    from render.autofit import BOLD_PAIR
+    r = BOLD_PAIR.get(font or "")
+    return r if (r and not is_bold(r)) else None
+
+
 def rerank(page, bar: dict, est: dict, cands: list[str], width_err, prefix: str = "", suffix: str = "",
-           n: int = 60, noise: NoiseModel = DEFAULT_NOISE) -> dict:
+           n: int = 60, noise: NoiseModel = DEFAULT_NOISE, font: str | None = None) -> dict:
     """One call for a pipeline: pixel evidence for the n best width-fitting candidates of one bar.
 
     page: the ingest PageData / DBPage object that gap.measure.estimate(page, bar) was called with
     (its line fits are reused); cands/width_err: candidates and their gap width - measured gap (px),
-    any order (they are scored in |width_err| order, the first n). Returns {"status", "n_px",
-    "quality", "baseline_source", "method", "candidates": [{text, width_err, loglik_ratio,
-    best_offset_px, score, posterior}] best first}. status "no_context" = nothing scored.
+    any order (they are scored in |width_err| order, the first n); font: the hidden text's face
+    (default: see context_from_page). Returns {"status", "n_px", "quality", "baseline_source",
+    "method", "font", "candidates": [{text, width_err, loglik_ratio, loglik, best_offset_px, score,
+    posterior}] best first}. status "no_context" = nothing scored.
     """
     err = np.asarray(width_err, np.float64)
     order = np.argsort(np.abs(err), kind="stable")[:n]
-    ctx = context_from_page(page, bar, est)
+    ctx = context_from_page(page, bar, est, font)
     if ctx is None or not len(order):
         return {"status": "no_context", "method": METHOD, "candidates": []}
     top = [cands[i] for i in order]
@@ -520,9 +567,12 @@ def rerank(page, bar: dict, est: dict, cands: list[str], width_err, prefix: str 
     comb = combine(err[order], float(est.get("sigma_px") or 0.5), llr)
     post = posterior(comb)
     out = [{"text": t, "width_err": round(float(e), 4), "loglik_ratio": None if v is None else round(float(v), 3),
+            "loglik": round(float(r["loglik"]), 3),
             "best_offset_px": round(float(r["best_offset_px"]), 4), "score": round(float(s), 3),
             "posterior": round(float(p), 5)}
            for t, e, v, r, s, p in zip(top, err[order], llr, res, comb, post)]
     out.sort(key=lambda d: -d["score"])
+    from render.autofit import FONT_NAME
     return {"status": "ok", "method": METHOD, "n_px": res[0]["n_px"] if res else 0, "quality": ctx.quality,
+            "font": FONT_NAME.get(ctx.spec.path),
             "baseline_source": ctx.baseline_source, "candidates": out}

@@ -192,3 +192,38 @@ def test_audit_flags(monkeypatch):
     assert "domain_mismatch" in A.flags("dana.vale@other.com", "email", {"n_docs": 0})
     assert "garbled" in A.flags("Dana Vale Vale", "name", seen)
     assert A.flags("Dana Vale", "name", seen) == set()
+
+
+# ------------------------------------------------------------------ cand-v7: tiers, ranking, leave-doc-out
+def test_fit_quality_is_worst_measured_side():
+    from candidates.generate import fit_quality
+    assert fit_quality({"left_quality": "exact", "right_quality": "good"}) == "good"
+    assert fit_quality({"left_quality": "exact", "right_quality": None}) == "exact"
+    assert fit_quality({"left_quality": "fair", "right_quality": "poor"}) == "poor"
+    assert fit_quality({}) is None
+
+
+def test_tiers_need_positive_llr_where_pixels_apply():
+    from candidates.generate import (TIER_PLAUSIBLE, TIER_SUPPORTED, TIER_WIDTH, assign_tiers)
+    seen = [True, True, True, False, True]
+    ctx = [True, True, False, False, True]
+    doc = [False, False, False, False, False]
+    llr = [2.0, -1.0, -5.0, -5.0, np.nan]
+    off = assign_tiers(seen, ctx, doc, llr, False)
+    assert off.tolist() == [TIER_SUPPORTED, TIER_SUPPORTED, TIER_PLAUSIBLE, TIER_WIDTH, TIER_SUPPORTED]
+    on = assign_tiers(seen, ctx, doc, llr, True)
+    # llr > 0 needed for supported; unscored (NaN) cannot be supported; llr < -3 caps at plausible
+    assert on.tolist() == [TIER_SUPPORTED, TIER_PLAUSIBLE, TIER_PLAUSIBLE, TIER_WIDTH, TIER_PLAUSIBLE]
+
+
+def test_rank_score_pixels_order_within_tier():
+    from candidates.generate import rank_score
+    err = np.array([0.1, 0.1, 0.1])
+    s = rank_score(err, 0.2, np.array([4.0, -2.0, np.nan]), [3, 3, 3], [1, 1, 1], [False] * 3, [False] * 3)
+    assert s[0] > s[2] > s[1]       # unscored = no pixel evidence either way
+    w = {"docs": 1.0, "prior": 0.0, "ctx": 5.0, "onpage": 0.0, "pixels": 1.0}
+    s2 = rank_score(err, 0.2, np.full(3, np.nan), [0, 10, 0], [1, 1, 1], [False, False, True], [False] * 3, w)
+    assert s2[2] > s2[1] > s2[0]    # context person, then corpus documents
+    s3 = rank_score(err, 0.2, np.array([4.0, 0.0, 0.0]), [0] * 3, [1, 1, 1], [False] * 3, [False] * 3,
+                    {**w, "pixels": 0.0})
+    assert s3[0] == s3[1]           # pixel weight 0 switches the pixel term off

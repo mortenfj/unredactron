@@ -152,3 +152,21 @@ def test_rerank_without_context_is_empty():
     out = P.rerank(Page(), {"x": 5, "y": 5, "w": 10, "h": 10}, {"width_px": 10.0, "sigma_px": 0.2},
                    ["Ida"], [0.1])
     assert out["status"] == "no_context" and out["candidates"] == []
+
+
+def test_fixed_pitch_font_still_gets_a_baseline():
+    """Courier: every string of n letters has the same width, so a gap between two reachable widths
+    yields no same-width random strings; the scorer falls back to the candidates' median width."""
+    import os
+    spec = spec_for("courier", 16.0)
+    if not os.path.exists(spec.path):
+        pytest.skip("courier not installed (fonts/fonts is local only)")
+    gray = np.full((70, 300), 255, np.uint8)
+    gray[26:44, 60:140] = 0
+    geom = {"x0": 60.0, "y0": 26.0, "x1": 140.0, "y1": 44.0, "bg": 255.0, "black": 0.0}
+    ctx = P.LineContext(spec=spec, baseline=BASE, left_pen=60.0, right_pen=None, sigma=0.3)
+    sc = P.make_scene(gray, {}, ctx, geom)
+    cw = P.hidden_layout(spec, "x", None, None).width
+    out = P.score_scene(sc, ["Pellow", "Quorne"], n_baseline=8, gap_px=6.5 * cw, seed=2)
+    assert out["baseline"]["n"] > 0
+    assert all(r["loglik_ratio"] is not None for r in out["candidates"])

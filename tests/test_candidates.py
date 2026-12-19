@@ -1,0 +1,99 @@
+"""Candidate generation (Phase 3): slot rules, pools, contact extraction. Synthetic data only."""
+from __future__ import annotations
+
+import collections
+
+import numpy as np
+import pandas as pd
+
+from candidates import pool as P
+from candidates.contacts import phone_forms, scan_text
+from candidates.generate import blanks
+from candidates.slots import ATTEMPTED, slot_type
+
+
+def test_secret_numbers_never_attempted():
+    for role in ("bank account number", "ABA routing number", "conference passcode", "credit card",
+                 "recipient account number", "passport number", "SSN"):
+        assert slot_type(role, "No:", None) == "skip:secret_number", role
+
+
+def test_slot_types():
+    assert slot_type("sender email address", "From:", None) == "email"
+    assert slot_type("email", None, "@example.com") == "email_local"
+    assert slot_type("email", "hq@", None) == "email_domain"
+    assert slot_type("law firm phone number", "Tel:", None) == "phone"
+    assert slot_type("office address line", None, None) == "address"
+    assert slot_type("recipient name", "To:", None) == "name"
+    assert slot_type("unclear", None, None) == "skip:other"
+    assert set(ATTEMPTED) == {"name", "email", "email_local", "email_domain", "phone", "address"}
+
+
+def test_blanks_email_parts():
+    est = {"right_px": 10.0}
+    assert blanks("email_local", "<", "@example.com>", est) == ("", "", "@")
+    assert blanks("email", "mailto:", "]", est)[0] == ""
+    assert blanks("name", "To:", None, {"right_px": None}) == (" ", "", None)
+
+
+def test_dedupe_keeps_best_prior_and_blanks_shared_person():
+    df = pd.DataFrame({"variant": ["Oswin Pell", "Oswin Pell", "O. Pell", "Pell"],
+                       "person_key": ["oswin-pell", "oswin-pell", "oswin-pell", "x-pell"],
+                       "prior": [3.0, 7.0, 1.0, 2.0], "source": ["lexicon"] * 4})
+    pl = P._dedupe(df)
+    assert pl.words == ["Oswin Pell", "Pell", "O. Pell"]
+    assert pl.prior[0] == 7.0 and pl.person[0] == "oswin-pell"
+    df2 = pd.concat([df, pd.DataFrame({"variant": ["Pell"], "person_key": ["oswin-pell"], "prior": [1.0],
+                                       "source": ["lexicon"]})])
+    assert P._dedupe(df2).person[list(P._dedupe(df2).words).index("Pell")] == ""
+
+
+def test_persons_in(monkeypatch):
+    idx = {"oswin pell": frozenset({"oswin-pell"}), "pell oswin": frozenset({"oswin-pell"}),
+           "delia marrow": frozenset({"delia-marrow"})}
+    monkeypatch.setattr(P, "name_index", lambda lex=P.LEX: idx)
+    assert P.persons_in("From: Pell, Oswin <[bar]>") == {"oswin-pell"}
+    assert P.persons_in("Délia  MARROW email address") == {"delia-marrow"}
+    assert P.persons_in("Pell wrote") == set()
+
+
+def test_phone_forms_and_scan():
+    assert phone_forms("+1 212-555-0199") == [("+1 212-555-0199", "phone"), ("212-555-0199", "phone_no_cc"),
+                                               ("555-0199", "phone_local")]
+    ph, ad, seen = collections.Counter(), collections.Counter(), set()
+    scan_text("Tel (212) 555-0147. 1200 North Elm Street, Suite 400, Springfield, IL 62701. "
+              "Acct 1234-5678-9012.", ph, ad, seen)
+    assert ("(212) 555-0147", "phone") in ph
+    assert not any("9012" in s for s, _ in ph)                 # long digit runs are not phones
+    assert ("1200 North Elm Street, Suite 400", "street") in ad
+    assert ("Springfield, IL 62701", "city_line") in ad
+
+
+def test_visible_label_beats_role():
+    assert slot_type("attorney email address", "Facsimile:", None) == "phone"
+    assert slot_type("contact phone", "E-mail:", None) == "email"
+    assert slot_type("account number", "Tel:", None) == "skip:secret_number"   # secrets still first
+
+
+def test_ocr_garbled_addresses_dropped():
+    import pandas as pd
+    from candidates.pool import drop_ocr_noise
+    att = pd.DataFrame({"person_key": ["a", "a", "b", "c", "c"],
+                        "variant": ["holidayhq@mail.test", "ho1idayhq@mail.test", "olidayhqrolidayhq@mail.test",
+                                    "rare.name@mail.test", "holidayhq@other.test"],
+                        "n_total": [5000, 40, 12, 3, 2]})
+    kept = set(drop_ocr_noise(att).variant)
+    assert kept == {"holidayhq@mail.test", "rare.name@mail.test", "holidayhq@other.test"}
+
+
+def test_pool_keeps_owners_and_doc_counts():
+    import pandas as pd
+    from candidates.pool import _dedupe
+    df = pd.DataFrame({"variant": ["Dana Vale", "Dana Vale", "dvale@mail.test"],
+                       "person_key": ["dana-vale", "dana-vale-2", "dana-vale"],
+                       "prior": [50.0, 10.0, 0.5], "source": ["lexicon", "lexicon", "lexicon_generated"],
+                       "n_docs": [12, 3, 0]})
+    pl = _dedupe(df)
+    i, j = pl.words.index("Dana Vale"), pl.words.index("dvale@mail.test")
+    assert pl.person[i] == "" and pl.owners[i] == "dana-vale|dana-vale-2" and pl.n_docs[i] == 12
+    assert pl.owners[j] == "dana-vale" and pl.n_docs[j] == 0

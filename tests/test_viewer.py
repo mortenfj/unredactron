@@ -366,6 +366,13 @@ def test_candidates_never_served_for_restricted_bars(cand_server):
             else:
                 assert code == 403, (i, rank)
                 assert not _leaks(png)
+    for i in range(len(CAND_PURPOSES)):        # on-page mode: same gate, transparent crop layer
+        code, png = get(srv, f"/overlay/{SHA}/0/{i}/1.png?scale=6&mode=page", AUTH)
+        if i == NV:
+            im = Image.open(io.BytesIO(png))
+            assert code == 200 and im.mode == "RGBA" and im.getpixel((0, 0))[3] == 0
+        else:
+            assert code == 403 and not _leaks(png), i
     assert get(srv, f"/overlay/{SHA}/0/{NV}/99.png", AUTH)[0] == 404
     assert get(srv, f"/overlay/{SHA}/0/{NV}/1.png")[0] == 403                       # login still required
     assert get(srv, f"/overlay/{SHA}/0/{NV}/1.png", {**AUTH, "Host": "attacker.example"})[0] == 403

@@ -408,6 +408,7 @@ def render_page(con, sha: str, page_no: int) -> str | None:
   data-zoom="3">3&times;</button><button data-zoom="4">4&times;</button></span>
  <label class="tog"><input type="checkbox" id="t-bars" checked><span>bars</span><kbd>b</kbd></label>
  <label class="tog"><input type="checkbox" id="t-words"><span>text-layer words</span><kbd>w</kbd></label>
+ <label class="tog"><input type="checkbox" id="t-cand" checked><span>candidate on page</span><kbd>o</kbd></label>
  {legend}
 </div>
 <div class="viewer"><div class="stage" id="stage"><div id="pagewrap"
@@ -420,6 +421,7 @@ def render_page(con, sha: str, page_no: int) -> str | None:
   <dt><kbd>1</kbd>&ndash;<kbd>4</kbd></dt><dd>zoom</dd>
   <dt><kbd>b</kbd> <kbd>w</kbd></dt><dd>toggle bars / words</dd>
   <dt><kbd>,</kbd> <kbd>.</kbd></dt><dd>previous / next candidate overlay</dd>
+  <dt><kbd>o</kbd></dt><dd>candidate drawn on the page</dd>
   <dt><kbd>esc</kbd></dt><dd>clear selection</dd></dl></div></aside></div>"""
     return layout(f"{doc['filename']} p{page_no + 1}", body,
                   "<script src='/static/page.js'></script>", cls="pageview")
@@ -519,7 +521,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self._err(404, "no such bar")
             if rec[1] not in data.CANDIDATE_OK:   # restricted AND unclassified
                 return self._err(403, "restricted by purpose gate")
-            res = overlay.overlay_png(con, sha, int(page), int(idx), int(rank), scale)
+            res = overlay.overlay_png(con, sha, int(page), int(idx), int(rank), scale,
+                                      on_page=query.get("mode", [""])[0] == "page")
         return self._send(200, res[0], "image/png") if res else self._err(404, "no overlay")
 
     def r_page(self, sha, page, query):

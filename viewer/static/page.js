@@ -126,6 +126,7 @@ function candShow(i) {
   cand.i = i;
   const c = cand.list[i], info = cand.info;
   cand.rows.forEach((r, k) => r.classList.toggle('on', k === i));
+  pageCand(c);
   if (cand.img) {
     cand.img.src = `/overlay/${SHA}/${PAGE}/${cand.idx}/${c.rank}.png?scale=${cand.scale}`;
     const pw = info.pillow_widths ? info.pillow_widths[i] : null;
@@ -137,6 +138,19 @@ function candShow(i) {
 }
 
 let candShowAll = false;
+
+// the selected candidate drawn into its bar on the page image (server PNG of the crop box)
+function pageCand(c) {
+  const old = svg.querySelector('.pagecand');
+  if (old) old.remove();
+  const tc = document.getElementById('t-cand');
+  if (!c || !cand || !cand.info || !cand.info.available || (tc && !tc.checked)) return;
+  const [x0, y0, x1, y1] = cand.info.crop_box;
+  const im = sv('image', { class: 'pagecand', x: x0, y: y0, width: x1 - x0, height: y1 - y0,
+    preserveAspectRatio: 'none', href: `/overlay/${SHA}/${PAGE}/${cand.idx}/${c.rank}.png?scale=6&mode=page` });
+  im.addEventListener('click', () => openBar(cand.idx));
+  svg.append(im);
+}
 
 function llrCell(v) {
   if (v === null || v === undefined || Number.isNaN(v)) return el('td', { class: 'llr', title: 'pixels not scored' }, '-');
@@ -311,6 +325,7 @@ function reveal(node) {
 }
 
 async function openBar(idx) {
+  if (idx !== selIdx) { const o = svg.querySelector('.pagecand'); if (o) o.remove(); }
   selIdx = idx;
   for (const n of svg.querySelectorAll('.sel')) n.classList.remove('sel');
   const node = nodeFor(idx);
@@ -334,6 +349,7 @@ function step(dir) {
 function clearSel() {
   selIdx = null;
   cand = null;
+  pageCand(null);
   for (const n of svg.querySelectorAll('.sel')) n.classList.remove('sel');
   history.replaceState(null, '', location.pathname);
   panel.replaceChildren(EMPTY.cloneNode(true));
@@ -366,6 +382,14 @@ for (const b of document.querySelectorAll('[data-zoom]')) b.addEventListener('cl
 const tb = document.getElementById('t-bars'), tw = document.getElementById('t-words');
 const sync = () => { svg.classList.toggle('nobars', !tb.checked); svg.classList.toggle('nowords', !tw.checked); };
 tb.addEventListener('change', sync); tw.addEventListener('change', sync); sync();
+const tcand = document.getElementById('t-cand');
+if (tcand) {
+  tcand.checked = localStorage.getItem('viewer.pagecand') !== '0';
+  tcand.addEventListener('change', () => {
+    localStorage.setItem('viewer.pagecand', tcand.checked ? '1' : '0');
+    pageCand(cand && cand.list ? cand.list[cand.i] : null);
+  });
+}
 
 document.addEventListener('keydown', ev => {
   if (ev.ctrlKey || ev.metaKey || ev.altKey || ev.target.closest('input, textarea, select')) return;
@@ -380,6 +404,7 @@ document.addEventListener('keydown', ev => {
   else if (k === '.') candStep(1);
   else if (k === 'b') { tb.checked = !tb.checked; sync(); }
   else if (k === 'w') { tw.checked = !tw.checked; sync(); }
+  else if (k === 'o' && tcand) { tcand.checked = !tcand.checked; tcand.dispatchEvent(new Event('change')); }
   else if (k === 'Escape' && selIdx !== null) clearSel();
   else return;
   ev.preventDefault();

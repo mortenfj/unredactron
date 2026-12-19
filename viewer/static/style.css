@@ -566,3 +566,4 @@ ol.status-strip { list-style: none; margin: 0; padding: 0; }
 #doclist td.top { max-width: 460px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 a.morelink { display: inline-block; margin-top: 10px; font: 12px var(--mono); color: var(--accent); }
 a.morelink:hover { text-decoration: underline; }
+#overlay .pagecand { cursor: pointer; image-rendering: auto; }

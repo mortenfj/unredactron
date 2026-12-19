@@ -267,3 +267,16 @@ def test_leave_doc_out_view(monkeypatch):
     assert a.n_docs[0] == 1 and a.prior[0] == 1.0
     assert b.keep.all() and b.n_docs.tolist() == [2, 1, 0]
     assert L.doc_key("vol00009-efta00000003-pdf") == "EFTA00000003"
+
+
+def test_caps_line_and_nodot_initial():
+    import pandas as pd
+    from candidates import pool as P
+    assert P.is_caps_line("TO: HAROLD EXAMPLE, ACME LLC")
+    assert not P.is_caps_line("To: Harold Example")
+    assert not P.is_caps_line("TO:")                      # too few letters
+    v = pd.DataFrame({"person_key": ["harold-example"] * 2, "variant": ["Harold Q. Example", "Harold Example"],
+                      "kind": ["full_middle", "full"], "attested": [True, True]})
+    r = P.name_rows(v)
+    assert "Harold Q Example" in set(r.variant)
+    assert not bool(r.attested[r.variant == "Harold Q Example"].iloc[0])

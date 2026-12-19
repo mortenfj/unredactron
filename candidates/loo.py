@@ -73,7 +73,9 @@ def _sources(slot: str) -> pd.DataFrame:
     v = _variants()
     cols = ["person_key", "variant_key", "n_total", "n_text_docs", "attested"]
     if slot == "name":
-        d = v[v.kind.isin(P.NAME_KINDS)].assign(word=lambda x: x.variant)
+        d = P.name_rows(v).assign(word=lambda x: x.variant)
+    elif slot == "name_upper":
+        d = P.name_rows(v).assign(word=lambda x: x.variant.str.upper())
     elif slot == "email":
         d = v[v.kind == "email"].assign(word=lambda x: x.variant)
     elif slot == "email_local":

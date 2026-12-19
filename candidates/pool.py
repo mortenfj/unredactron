@@ -173,11 +173,42 @@ def pool(slot: str, lex: Path = LEX) -> Pool:
     return pl
 
 
+MID_INITIAL_RE = re.compile(r"(?<= )([A-Z])\.(?= )")
+
+
+def name_rows(v: pd.DataFrame) -> pd.DataFrame:
+    """Name-kind lexicon rows plus generated forms: a middle initial without its period
+    ('Harold Q Example' from 'Harold Q. Example'); generated rows are attested=False, n_docs 0."""
+    nm = v[v.kind.isin(NAME_KINDS)]
+    nm = nm[~nm.variant.map(_doubled_token)]
+    fm = nm[(nm.kind == "full_middle") & nm.variant.str.contains(r"(?<= )[A-Z]\.(?= )", regex=True)]
+    gen = fm.assign(variant=fm.variant.str.replace(MID_INITIAL_RE, r"\1", regex=True), attested=False)
+    if "prior" in gen:
+        gen = gen.assign(source="lexicon_generated", prior=gen.prior * GENERATED_WEIGHT, n_docs=0)
+    return pd.concat([nm, gen[~gen.variant.isin(set(nm.variant))]], ignore_index=True)
+
+
+@lru_cache(maxsize=None)
+def nodot_forms(lex: Path = LEX) -> frozenset:
+    """The generated no-period middle-initial forms (kept out of the e2e self-test's sampling, so its
+    fixed sample set does not move when pool rules add forms)."""
+    v = _variants(lex)
+    r = name_rows(v)
+    return frozenset(r.variant[~r.attested & r.kind.eq("full_middle") & ~r.variant.isin(set(v.variant))])
+
+
+def is_caps_line(text: str, min_letters: int = 4, share: float = 0.9) -> bool:
+    """Visible line written in capitals (headers, labels): names there are tried in capitals."""
+    letters = [c for c in text or "" if c.isalpha()]
+    return len(letters) >= min_letters and sum(c.isupper() for c in letters) >= share * len(letters)
+
+
 def build_pool(slot: str, lex: Path = LEX) -> Pool:
     v = _with_prior(_variants(lex))
     if slot == "name":
-        nm = v[v.kind.isin(NAME_KINDS)]
-        return _dedupe(nm[~nm.variant.map(_doubled_token)])
+        return _dedupe(name_rows(v))
+    if slot == "name_upper":       # the name pool in capitals (lines written in capitals)
+        return _dedupe(name_rows(v).assign(variant=lambda d: d.variant.str.upper()))
     if slot == "email_local":
         loc = v[(v.kind == "email_local_generated") | ((v.kind == "email_local") & ~v.variant.map(lambda x: bool(REPEAT_RE.search(x))))]
         att = drop_ocr_noise(v[v.kind == "email"]).assign(variant=lambda d: d.variant.str.split("@").str[0])

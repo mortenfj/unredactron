@@ -122,7 +122,7 @@ def sample_names(lines, n: int, seed: int, ex_docs: set, ex_pages: set, bars: di
     """Spans of 1-3 capitalised tokens matching a pool name form, with a visible word next to them on
     the line; even over quality (worst run quality of the span and its neighbours); multi-token spans
     preferred (single tokens kept with probability 0.35)."""
-    words = set(P.pool("name").words)
+    words = set(P.pool("name").words) - P.nodot_forms()
     rng = random.Random(seed)
     per_q = {q: int(np.ceil(n / len(QUALITIES))) for q in QUALITIES}
     got, out, used, per_doc = collections.Counter(), [], set(), collections.Counter()
@@ -355,9 +355,11 @@ def run_sample(con, t: dict, n_rerank: int = G.N_RERANK) -> tuple[dict, pd.DataF
     if slot not in ATTEMPTED or slot in ("phone", "address"):
         row["fail"] = "slot"
         return row, None
-    view = _view(slot, page.doc)
-    pl = P.pool(slot)
-    ti = LOO._word_index(slot).get(t["truth"])
+    pslot = G.pool_slot(slot, page2, bar)
+    view = _view(pslot, page.doc)
+    pl = P.pool(pslot)
+    truth = t["truth"].upper() if pslot == "name_upper" else t["truth"]
+    ti = LOO._word_index(pslot).get(truth)
     row.update(in_full_pool=ti is not None, in_pool=bool(ti is not None and view.keep[ti]),
                loo_dropped=view.n_dropped, loo_reduced=view.n_reduced)
     t0 = time.time()

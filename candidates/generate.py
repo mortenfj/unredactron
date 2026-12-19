@@ -274,6 +274,13 @@ def choose_face(bar, page, slot, est, pre, suf, right, tol, keep, lt, pixels_app
     return reg, probe
 
 
+def pool_slot(slot: str, page, bar: dict) -> str:
+    """Pool used for a slot: names on a visible line written in capitals are tried in capitals."""
+    if slot == "name" and P.is_caps_line(line_text(page, bar)):
+        return "name_upper"
+    return slot
+
+
 def rank_bar(bar: dict, page, slot: str, view=None, flank: bool = True, pixels: bool = True,
              n_rerank: int = N_RERANK, weights: dict | None = None,
              pixel_qualities: tuple = PIXEL_QUALITIES, always_score=(), diag_n_rerank: int | None = None) -> Ranking:
@@ -295,8 +302,9 @@ def rank_bar(bar: dict, page, slot: str, view=None, flank: bool = True, pixels: 
     quality = fit_quality(est)
     apply = bool(pixels) and quality in pixel_qualities
     keep = view.keep if view is not None else None
-    font, face_probe = choose_face(bar, page, slot, est, pre, suf, right, tol, keep, lt, apply)
-    pl, d = dictionary(slot, font, float(est["size_px"]))
+    pslot = pool_slot(slot, page, bar)
+    font, face_probe = choose_face(bar, page, pslot, est, pre, suf, right, tol, keep, lt, apply)
+    pl, d = dictionary(pslot, font, float(est["size_px"]))
     w = np.asarray(d.gap_widths(pre, suf, right), np.float64)
     err = w - est["width_px"]
     if keep is None:

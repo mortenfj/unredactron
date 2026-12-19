@@ -62,8 +62,19 @@ FONTS = {
     "century": str(REPO / "fonts/fonts/CENTURY.TTF"),
     "cambria_bold": str(REPO / "fonts/fonts/cambriab.ttf"),
 }
+# Microsoft fonts copied locally into fonts/ms/ (gitignored, not redistributable): used when present.
+# times_bold/arial_bold stay the Liberation stand-ins (the bench renders bold with them); the real
+# faces are separate search fonts so a page picks whichever matches its pixels.
+MS_FONTS = {"tnr_bold": "timesbd.ttf", "arial_bold_ms": "arialbd.ttf", "calibri_bold": "calibrib.ttf",
+            "segoe": "segoeui.ttf", "segoe_bold": "segoeuib.ttf", "tahoma": "tahoma.ttf", "tahoma_bold": "tahomabd.ttf"}
+for _k, _f in MS_FONTS.items():
+    if (REPO / "fonts/ms" / _f).exists():
+        FONTS[_k] = str(REPO / "fonts/ms" / _f)
 FONT_NAME = {v: k for k, v in FONTS.items()}
 BOLD_PAIR = {"times": "times_bold", "times_bold": "times", "arial": "arial_bold", "arial_bold": "arial"}
+BOLD_PAIR.update({a: b for a, b in (("tnr_bold", "times"), ("arial_bold_ms", "arial"), ("calibri", "calibri_bold"),
+                                     ("calibri_bold", "calibri"), ("segoe", "segoe_bold"), ("segoe_bold", "segoe"),
+                                     ("tahoma", "tahoma_bold"), ("tahoma_bold", "tahoma")) if a in FONTS and b in FONTS})
 
 # Fit-quality levels on mean absolute gray error over ink pixels (page or model ink), 0..255.
 EXACT_MAE = 1.0     # Phase 1 sample lines: 0.05-0.3
@@ -359,7 +370,7 @@ FINE_HALF = 0.1875  # fine search half-width around the coarse quarter-pixel win
 GLOBAL_SPECS: "Counter[tuple[str, float]]" = Counter()  # specs accepted so far in this process
 
 SEARCH_FONTS = ["times", "arial", "calibri", "times_bold", "arial_bold", "courier", "verdana",
-                "garamond", "century", "cambria_bold"]
+                "garamond", "century", "cambria_bold"] + [k for k in MS_FONTS if k in FONTS]
 
 
 def size_candidates(gray, valid, w: OWord, font: str) -> list[float]:
@@ -716,7 +727,7 @@ def cleared_pages(con, done: set) -> list[tuple[str, str, int]]:
 
 
 def run_corpus(db=DB, doc=None, workers=6, limit=None, out=None, per_doc=None, max_lines=None,
-               checkpoint: int = 25, cleared: bool = False) -> "pd.DataFrame":
+               checkpoint: int = 25, cleared: bool = False, refit: bool = False) -> "pd.DataFrame":
     import pandas as pd
     from multiprocessing import Pool
 
@@ -727,8 +738,16 @@ def run_corpus(db=DB, doc=None, workers=6, limit=None, out=None, per_doc=None, m
     if cleared:
         keep = pd.read_parquet(out) if out.exists() else pd.DataFrame()
         done = set(zip(keep.sha, keep.page.astype(int))) if len(keep) else set()
-        pages = cleared_pages(con, done)
-        print(f"cleared-bar pages to fit: {len(pages)} (already fitted: {len(done)} pages)", flush=True)
+        if refit:
+            # fit every cleared page again (e.g. after adding fonts); their old rows are replaced
+            pages = cleared_pages(con, set())
+            want = {(s, p) for s, _, p in pages}
+            if len(keep):
+                keep = keep[[(s, int(p)) not in want for s, p in zip(keep.sha, keep.page)]]
+            print(f"cleared-bar pages to refit: {len(pages)}", flush=True)
+        else:
+            pages = cleared_pages(con, done)
+            print(f"cleared-bar pages to fit: {len(pages)} (already fitted: {len(done)} pages)", flush=True)
     else:
         pages = select_pages(con, doc, per_doc)
     con.close()
@@ -840,6 +859,8 @@ def main(argv=None) -> None:
     ap.add_argument("--max-lines", type=int, help="at most N lines per page (bar lines first)")
     ap.add_argument("--cleared", action="store_true",
                     help="fit only pages with gate-cleared bars that the output file lacks; append to it")
+    ap.add_argument("--refit", action="store_true",
+                    help="with --cleared: fit every cleared page again and replace its rows (e.g. after adding fonts)")
     a = ap.parse_args(argv)
     if a.summary:
         import pandas as pd
@@ -851,7 +872,8 @@ def main(argv=None) -> None:
     out = a.out
     if a.doc and not out:
         out = OUT / f"autofit_{a.doc}.parquet"
-    df = run_corpus(a.db, a.doc, a.workers, a.limit, out, a.per_doc, a.max_lines, cleared=a.cleared)
+    df = run_corpus(a.db, a.doc, a.workers, a.limit, out, a.per_doc, a.max_lines, cleared=a.cleared,
+                    refit=a.refit)
     if a.doc and len(df):
         import pandas as pd
         with pd.option_context("display.width", 250, "display.max_colwidth", 60, "display.max_rows", 200):

@@ -9,9 +9,11 @@ from __future__ import annotations
 from . import data
 
 # Hand-maintained status, kept in step with ROADMAP.md. Update when a phase moves.
-GAP_WITHIN_1PX = 93.2    # bench dev, % of bars whose gap is within 1 px
+GAP_WITHIN_1PX = 95.2    # bench dev, % of bars whose gap is within 1 px (Phase 2 done 2026-12-19)
 GAP_TARGET = 95.0        # Phase 2 exit criterion
-NAME_TOP1 = 4.9          # bench: right name ranked first on width alone (%)
+NAME_TOP1 = 5.2          # bench: right name ranked first on width alone (%)
+NAME_TOP1_PIXELS = 19.8  # bench: right name ranked first with pixel evidence added (%)
+EXACT_LINE_SHARE = 23    # % of cleared bars whose neighbouring text our fonts reproduce exactly/well
 GATE_HAND_LABELS = 116   # hand-labelled bars checked against the gate
 BENCH_PAGES, BENCH_BARS = 250, 2097
 
@@ -220,15 +222,19 @@ def fig_evidence() -> str:
         f"<li class='ly ly-{k}'><b>{t}</b><span>{d}</span></li>" for t, d, k in layers)
     ladder = (
         "<ol class='ladder' aria-label='evidence levels'>"
-        "<li class='lv1'><span class='lvn'>Fits</span><span class='lvd'>passes the width "
-        "test only</span></li>"
-        "<li class='lv2'><span class='lvn'>Supported</span><span class='lvd'>two or more "
-        "independent layers agree, and few rivals remain</span></li>"
-        "<li class='lv3'><span class='lvn'>Corroborated</span><span class='lvd'>confirmed by an "
-        "independent source. <b>Only this may be called confirmed.</b></span></li></ol>")
+        "<li class='lv1'><span class='lvn'>Fits (width only)</span><span class='lvd'>passes the "
+        "width test, nothing more</span></li>"
+        "<li class='lv2'><span class='lvn'>Plausible</span><span class='lvd'>fits, and either "
+        "appears in the documents or belongs to a person named on the page</span></li>"
+        "<li class='lv3'><span class='lvn'>Supported</span><span class='lvd'>both, and where the "
+        "letter fragments can be read they agree (they never contradict it)</span></li>"
+        "<li class='lv4'><span class='lvn'>Corroborated</span><span class='lvd'>another document "
+        "shows this text, unhidden, between the same words. Still a lead, checked by a person "
+        "before anything is called confirmed.</span></li></ol>")
     return (f"<div class='ev'><ul class='layers' aria-label='evidence layers'>{lay}</ul>"
             f"{ladder}</div><figcaption>Each layer is tested on its own before we trust it. "
-            "A result is labelled by the highest level it reaches.</figcaption>")
+            "A result is labelled by the highest level it reaches. Width, letter fragments and "
+            "same text elsewhere are in use; the sentence check is not built yet.</figcaption>")
 
 
 def fig_bench() -> str:
@@ -249,7 +255,9 @@ def fig_bench() -> str:
                 f"<span class='mt-n'>{val:g}%</span><span class='mt-note'>{note}</span></div>")
     meters = (meter("Gap within 1 px", GAP_WITHIN_1PX, GAP_TARGET, f"goal {GAP_TARGET:g}%")
               + meter("Right name first, width only", NAME_TOP1, None,
-                      "why step 06 matters"))
+                      "why step 06 matters")
+              + meter("Right name first, with letter fragments", NAME_TOP1_PIXELS, None,
+                      "pixel evidence added"))
     gate = (f"<p class='mt-gate'><b>0</b> unsafe passes: of {GATE_HAND_LABELS} bars we checked by "
             "hand, the gate never cleared one that protects a victim or that it should have "
             "been unsure about.</p>")
@@ -261,13 +269,16 @@ def fig_bench() -> str:
 def fig_status(docs: int, bars: int) -> str:
     rows = [
         ("done", "Find every bar", f"{_n(docs)} documents, {_n(bars)} bars measured"),
-        ("done", "Reproduce the font rendering", "pixel-exact for the main document style; "
-         "more fonts still needed"),
+        ("done", "Reproduce the font rendering", "pixel-exact where a page was rendered from a "
+         f"known font: about {EXACT_LINE_SHARE}% of cleared bars. Most of the rest are scans "
+         "and faxes no font reproduces exactly"),
         ("run", "Purpose gate", f"every bar classified; 0 unsafe passes on "
          f"{GATE_HAND_LABELS} hand-checked bars"),
-        ("prog", "Measure the gap", f"{GAP_WITHIN_1PX}% within 1 px; goal {GAP_TARGET:g}%"),
-        ("prog", "Candidate lists", "started; width test only"),
-        ("todo", "Evidence layers", "not started"),
+        ("done", "Measure the gap", f"{GAP_WITHIN_1PX}% within 1 px; goal {GAP_TARGET:g}%"),
+        ("prog", "Candidate lists", "ranked with trust levels and letter-fragment scores; "
+         "tested end to end on real pages"),
+        ("prog", "Evidence layers", "width, letter fragments and same text elsewhere in use; "
+         "sentence check not started"),
         ("todo", "Confirmed results", "none. Nothing has been confirmed."),
     ]
     word = {"done": "done", "run": "running", "prog": "in progress", "todo": "not started"}
@@ -301,9 +312,10 @@ def body(purpose: dict[str, int], docs: int) -> str:
              "guessed or stored. <strong>When in doubt, skip.</strong></p>",
              fig_gate(purpose), "hw-gate"),
         step(3, "Why it is possible at all",
-             "<p>These pages were made by software at a fixed resolution, so every letter has an "
-             "exact, predictable width.</p><p>We rebuilt that rendering (font, size, letter "
-             "spacing, kerning) so our version matches the page pixel for pixel.</p>",
+             "<p>Many of these pages were made by software at a fixed resolution, so every letter "
+             "has an exact, predictable width.</p><p>We rebuilt that rendering (font, size, letter "
+             "spacing, kerning) so our version matches the page pixel for pixel. Scanned and "
+             "faxed pages cannot be matched that exactly, and we say so for each bar.</p>",
              fig_render()),
         step(4, "Measuring the gap",
              "<p>From the visible words on each side of a bar, we work out exactly where the "
@@ -316,7 +328,7 @@ def body(purpose: dict[str, int], docs: int) -> str:
              fig_candidates()),
         step(6, "Evidence, not guesses",
              "<p>Width alone is never enough. Independent kinds of evidence are combined, and "
-             "every result carries one of three labels.</p>", fig_evidence()),
+             "every result carries one of four labels.</p>", fig_evidence()),
         step(7, "Tested before trusted",
              "<p>We built practice pages where we know the hidden answer, and measure every step "
              "on them. The numbers are shown as they are.</p>", fig_bench()),

@@ -114,7 +114,43 @@ def dashboard(con, manifest: str | Path) -> dict:
         "docs_with_bars": one("SELECT COUNT(DISTINCT doc_sha256) FROM bars"),
         "manifest": manifest_counts(manifest),
         "tables": sorted(_tables(con)),
+        "recovery": recovery_progress(con),
     }
+
+
+AMBIGUITY_BUCKETS = [(0, 0, "0"), (1, 1, "1"), (2, 10, "2-10"), (11, 100, "11-100"), (101, None, "100+")]
+
+
+def recovery_progress(con) -> dict | None:
+    """Phase 3 progress on gate-cleared bars: counts only, never candidate text."""
+    tabs = _tables(con)
+    if "bar_purpose" not in tabs:
+        return None
+    one = lambda q: con.execute(q).fetchone()[0]  # noqa: E731
+    cleared_join = ("JOIN bar_purpose u ON u.doc_sha256 = t.doc_sha256 AND u.page_no = t.page_no "
+                    "AND u.idx = t.idx AND u.purpose = 'non_victim_likely'")
+    out = {"cleared": one("SELECT COUNT(*) FROM bar_purpose WHERE purpose = 'non_victim_likely'"),
+           "gap_measured": 0, "gap_both_sides": 0, "slots": {}, "ambiguity": [], "context": {}}
+    if "bar_gap" in tabs:
+        out["gap_measured"] = one(f"SELECT COUNT(*) FROM bar_gap t {cleared_join} "
+                                  "WHERE t.status IN ('ok', 'line_start', 'line_end')")
+        out["gap_both_sides"] = one(f"SELECT COUNT(*) FROM bar_gap t {cleared_join} WHERE t.status = 'ok'")
+    if "bar_candidates" in tabs:
+        for slot, status, n in con.execute(f"SELECT t.slot, t.status, COUNT(*) FROM bar_candidates t "
+                                           f"{cleared_join} GROUP BY 1, 2"):
+            key = slot if not slot.startswith("skip:") else slot
+            out["slots"].setdefault(key, {})[status] = n
+        fits = [r[0] for r in con.execute(f"SELECT t.n_fit FROM bar_candidates t {cleared_join} "
+                                          "WHERE t.status = 'ok'")]
+        out["ambiguity"] = [{"label": lab, "bars": sum(1 for f in fits if f >= lo and (hi is None or f <= hi))}
+                            for lo, hi, lab in AMBIGUITY_BUCKETS]
+        cols = {r[1] for r in con.execute("PRAGMA table_info(bar_candidates)")}
+        if "n_fit_context" in cols:
+            ctx = con.execute(f"SELECT COUNT(*), SUM(t.n_fit_context = 1), SUM(t.n_fit_context BETWEEN 2 AND 5), "
+                              f"SUM(t.n_fit_context > 5), SUM(t.n_fit_context = 0) FROM bar_candidates t "
+                              f"{cleared_join} WHERE t.status = 'ok' AND t.context_persons > 0").fetchone()
+            out["context"] = dict(zip(["with_person", "one", "two_five", "more", "none"], [c or 0 for c in ctx]))
+    return out
 
 
 def purpose_line_counts(con) -> dict:

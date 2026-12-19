@@ -213,7 +213,39 @@ def render_dashboard(con, cfg: Config) -> str:
         f"<td class='n'>{num(v)}</td><td class='n dim'>{pct(v, mtotal):.1f}%</td></tr>"
         for k, v in man.items()) + "</tbody></table>") if man else \
         "<p class='fine'>manifest not found</p>"
-    pending = ("<ul class='pending'><li>Recovered / attempted counts<span>Phase 3-4</span></li>"
+    rec = d.get("recovery")
+    rec_html = "<p class='fine'>no purpose gate output yet</p>"
+    if rec:
+        c = rec["cleared"] or 1
+        steps = [("cleared by the gate", rec["cleared"]), ("gap measured", rec["gap_measured"]),
+                 ("gap closed on both sides", rec["gap_both_sides"])]
+        slot_rows = "".join(
+            f"<tr><td>{esc(k)}</td><td class='n'>{num(v.get('ok', 0))}</td>"
+            f"<td class='n dim'>{num(v.get('no_gap', 0))}</td><td class='n dim'>{num(v.get('skipped', 0))}</td></tr>"
+            for k, v in sorted(rec["slots"].items(), key=lambda kv: (kv[0].startswith("skip:"), kv[0])))
+        amax = max((a["bars"] for a in rec["ambiguity"]), default=0) or 1
+        amb = "".join(
+            f"<div class='hr'><span class='hl'>{esc(a['label'])}</span>"
+            f"<svg class='ht' width='100%' height='12'><rect class='hb' "
+            f"width='{max(pct(a['bars'], amax), 0.4):.2f}%' height='12'/></svg>"
+            f"<span class='hn'>{num(a['bars'])}</span></div>" for a in rec["ambiguity"])
+        cx = rec.get("context") or {}
+        rec_html = (
+            "<table class='data'><tbody>" + "".join(
+                f"<tr><td>{esc(k)}</td><td class='n'>{num(v)}</td><td class='n dim'>{pct(v, c):.1f}%</td></tr>"
+                for k, v in steps) + "</tbody></table>"
+            + ("<table class='data'><thead><tr><th>slot</th><th class='n'>scored</th><th class='n'>no gap</th>"
+               f"<th class='n'>skipped</th></tr></thead><tbody>{slot_rows}</tbody></table>" if slot_rows else
+               "<p class='fine'>candidate generation has not run yet</p>")
+            + (f"<div class='hist'>{amb}</div><p class='fine'>candidates that fit the width &rarr; "
+               "number of bars (width only; pixel evidence not yet applied)</p>" if rec["ambiguity"] else "")
+            + (f"<p class='fine'>email slots with the owner named in visible context: {num(cx.get('with_person', 0))}; "
+               f"of these {num(cx.get('one', 0))} with exactly one fitting address of that person, "
+               f"{num(cx.get('two_five', 0))} with 2-5, {num(cx.get('more', 0))} with more, "
+               f"{num(cx.get('none', 0))} with none.</p>" if cx.get("with_person") else "")
+            + "<p class='fine'>Skipped slots: account, routing, card and passcode numbers are never attempted. "
+            "A fitting candidate is a hypothesis, not a result.</p>")
+    pending = ("<ul class='pending'>"
                "<li>Benchmark metrics over time<span>0.4</span></li>"
                "<li>Background jobs<span>&mdash;</span></li></ul>")
     tables = "<div class='chips'>" + "".join(
@@ -229,8 +261,9 @@ def render_dashboard(con, cfg: Config) -> str:
             + sec(2, "Bars per page", hist_html)
             + "</div><div>"
             + sec(3, "Fetch manifest", man_html, note=f"{num(mtotal)} rows")
-            + sec(4, "Not available yet", pending)
-            + sec(5, "Database tables", tables)
+            + sec(4, "Recovery progress", rec_html, note="cleared bars only")
+            + sec(5, "Not available yet", pending)
+            + sec(6, "Database tables", tables)
             + "</div></div>")
     return layout("Overview", body, active="dashboard")
 

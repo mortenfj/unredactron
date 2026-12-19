@@ -29,24 +29,39 @@ import json
 import sqlite3
 import sys
 import time
+from functools import lru_cache
 from pathlib import Path
 
 import numpy as np
 
 from bench.run import default_blanks
 from bench.widths import Dictionary
-from render.autofit import DB, load_db_page
+from render.autofit import DB, load_db_page, spec_for
 
 from . import pool as P
 from . import widths as W
 from .slots import ATTEMPTED, slot_type
 
-METHOD = "cand-v5"
+METHOD = "cand-v6"
 # trust tiers (higher = better). corroborated (a duplicate document shows the string) comes later.
-TIER_WIDTH, TIER_PLAUSIBLE, TIER_SUPPORTED = 1, 2, 3
+TIER_WIDTH, TIER_PLAUSIBLE, TIER_SUPPORTED, TIER_CORROBORATED = 1, 2, 3, 4
 TIER_NAMES = {TIER_WIDTH: "width_only",          # generated / never seen, no link to the page
               TIER_PLAUSIBLE: "plausible",        # seen in the corpus, OR its person is named on the line/page
-              TIER_SUPPORTED: "supported"}        # seen in the corpus AND its person is named on the line/page
+              TIER_SUPPORTED: "supported",        # seen in the corpus AND its person is named on the line/page
+              TIER_CORROBORATED: "corroborated"}  # another document shows this text between the same visible flanks
+FLANK_FILE = Path(__file__).resolve().parents[1] / "data" / "candidates" / "flank_reveals.parquet"
+
+
+@lru_cache(maxsize=1)
+def flank_reveals() -> dict:
+    """(sha, page, idx) -> [(text, n_docs)] from candidates.flank (cleared bars only); {} if not built."""
+    if not FLANK_FILE.exists():
+        return {}
+    import pandas as pd
+    out: dict = collections.defaultdict(list)
+    for r in pd.read_parquet(FLANK_FILE).itertuples(index=False):
+        out[(r.doc_sha256, int(r.page_no), int(r.idx))].append((r.text, int(r.n_docs)))
+    return dict(out)
 MIN_TOL = 0.5
 TOP_FIT = 50
 TOP_NEAR = 5
@@ -161,17 +176,35 @@ def candidates_for(bar: dict, page, slot: str) -> dict:
                 "context_person": bool(own & ctx), "person_on_page": bool(in_doc_of.get(i, False)),
                 "tier": TIER_NAMES[tier_of[i]] if fits else "near_miss"}
 
+    # flank corroboration: text another document shows between the same visible flanks, if it fits
+    corr = []
+    reveals = flank_reveals().get((bar.get("doc_sha256"), bar.get("page_no"), bar.get("idx")), [])
+    if reveals:
+        texts = [t for t, _ in reveals]
+        wf = Dictionary(texts, spec_for(est["font"], float(est["size_px"]))).gap_widths(pre, suf, right)
+        for (t, n), wv in sorted(zip(reveals, wf), key=lambda z: (-z[0][1], abs(z[1] - est["width_px"]))):
+            if abs(wv - est["width_px"]) <= tol:
+                corr.append({"text": t, "err": round(float(wv - est["width_px"]), 3), "source": "corpus_flank",
+                             "person": "", "prior": float(n), "fits": True, "n_docs": n, "context_person": False,
+                             "person_on_page": False, "tier": TIER_NAMES[TIER_CORROBORATED]})
+    corr_texts = {c["text"] for c in corr}
+    fit_items = [c for c in (item(i, True) for i in fit[:TOP_FIT]) if c["text"] not in corr_texts]
+    tiers_count = {TIER_NAMES[t]: int((tier == t).sum()) for t in (TIER_SUPPORTED, TIER_PLAUSIBLE, TIER_WIDTH)}
+    tiers_count = {TIER_NAMES[TIER_CORROBORATED]: len(corr), **tiers_count}
+
     by_src = collections.Counter(pl.source[fit].tolist())
+    if corr:
+        by_src["corpus_flank"] = len(corr)
     return {"status": "ok", "font": est["font"], "size_px": float(est["size_px"]),
             "left_px": round(float(est["left_px"]), 4),
             "right_px": None if est.get("right_px") is None else round(float(est["right_px"]), 4),
             "gap_px": round(float(est["width_px"]), 4), "sigma_px": round(float(est["sigma_px"]), 4),
             "tol_px": round(tol, 4), "prefix": pre, "suffix": suf, "right_char": right,
-            "gap_status": est.get("status"), "pool_size": len(pl), "n_fit": int(len(fit)),
+            "gap_status": est.get("status"), "pool_size": len(pl), "n_fit": int(len(fit)) + len(corr),
             "n_fit_by_source": json.dumps(dict(by_src)),
             "context_persons": len(ctx), "n_fit_context": int(in_ctx.sum()),
-            "n_fit_by_tier": json.dumps({TIER_NAMES[t]: int((tier == t).sum()) for t in (TIER_SUPPORTED, TIER_PLAUSIBLE, TIER_WIDTH)}),
-            "candidates": json.dumps([item(i, True) for i in fit[:TOP_FIT]] + [item(i, False) for i in near])}
+            "n_fit_by_tier": json.dumps(tiers_count),
+            "candidates": json.dumps(corr + fit_items + [item(i, False) for i in near])}
 
 
 def run(db: Path = DB, doc: str | None = None, limit: int | None = None, verbose: bool = False,

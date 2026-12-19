@@ -39,7 +39,7 @@ from render.autofit import DB, load_db_page, spec_for
 from . import pool as P
 from .slots import ATTEMPTED, slot_type
 
-METHOD = "cand-v4"
+METHOD = "cand-v5"
 # trust tiers (higher = better). corroborated (a duplicate document shows the string) comes later.
 TIER_WIDTH, TIER_PLAUSIBLE, TIER_SUPPORTED = 1, 2, 3
 TIER_NAMES = {TIER_WIDTH: "width_only",          # generated / never seen, no link to the page

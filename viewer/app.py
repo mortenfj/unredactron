@@ -415,7 +415,8 @@ def render_page(con, sha: str, page_no: int) -> str | None:
    <option value="unmix">unmix</option><option value="residual">residual</option><option value="gamma">gamma</option></select>
   <input type="range" id="enh-k" min="0" max="1" step="0.1" value="0.6" list="enhticks" aria-label="enhancement strength">
   <datalist id="enhticks">{''.join(f'<option value="{z / 10:.1f}"></option>' for z in range(11))}</datalist>
-  <output id="enh-kval">0.6</output></span>
+  <output id="enh-kval">0.6</output>
+  <label class="tog adv" title="advanced: also un-mix rim pixels nearly as dark as the bar (coarse steps, more corner artefacts)"><input type="checkbox" id="t-enh-deep"><span>deep rim</span><kbd>d</kbd></label></span>
  {legend}
 </div>
 <div class="viewer"><div class="stage" id="stage"><div id="pagewrap"
@@ -430,6 +431,7 @@ def render_page(con, sha: str, page_no: int) -> str | None:
   <dt><kbd>b</kbd> <kbd>w</kbd></dt><dd>toggle bars / words</dd>
   <dt><kbd>,</kbd> <kbd>.</kbd></dt><dd>previous / next candidate overlay</dd>
   <dt><kbd>o</kbd></dt><dd>candidate drawn on the page</dd>
+  <dt><kbd>d</kbd></dt><dd>enhancement: include deep rim pixels (advanced)</dd>
   <dt><kbd>e</kbd></dt><dd>enhance the selected cleared bar's edges (pixels only, nothing drawn in)</dd>
   <dt><kbd>esc</kbd></dt><dd>clear selection</dd></dl></div></aside></div>"""
     return layout(f"{doc['filename']} p{page_no + 1}", body,
@@ -534,7 +536,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self._err(404, "no such bar")
             if rec[1] not in data.CANDIDATE_OK:   # restricted AND unclassified
                 return self._err(403, "restricted by purpose gate")
-            res = enhance.enhance_png(con, sha, int(page), int(idx), method, k)
+            res = enhance.enhance_png(con, sha, int(page), int(idx), method, k,
+                                      deep=query.get("deep", ["0"])[0] == "1")
         return self._send(200, res[0], "image/png") if res else self._err(404, "no enhancement")
 
     def r_overlay(self, sha, page, idx, rank, query):

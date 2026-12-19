@@ -98,3 +98,21 @@ def test_gate_and_guard_zone(tmp_path):
         assert p1 == before[m]
         assert np.all(np.array(Image.open(io.BytesIO(p1)))[: 30 - y0][:, 12 - x0:88 - x0] == 0)
     con.close()
+
+
+def test_deep_rim_mode_shows_nearly_covered_rows():
+    """A bottom rim row 98% covered reads 5 on bare paper and 0 over hidden ink: hidden by default
+    (span < UNMIX_MIN_SPAN), shown in deep mode (span >= UNMIX_DEEP_SPAN)."""
+    H, W = 34, 100
+    ys, xs = np.arange(H), np.arange(W)
+    cy = np.clip(np.minimum(ys + 1, 22.98) - np.maximum(ys, 10.0), 0, 1)
+    cx = np.clip(np.minimum(xs + 1, 80.0) - np.maximum(xs, 20.0), 0, 1)
+    paper = np.full((H, W), 255.0)
+    paper[15:24, 40:42] = 0.0                         # stem under the bar, through the deep bottom row
+    g = np.rint(paper * (1 - np.outer(cy, cx)))
+    bars = [(20, 10, 60, 13)]
+    assert g[22, 50] == 5 and g[22, 40] == 0
+    norm = enhance.enhance_array(g, bars, "unmix", 0.0)[..., 0]
+    deep = enhance.enhance_array(g, bars, "unmix", 0.0, min_span=enhance.UNMIX_DEEP_SPAN)[..., 0]
+    assert norm[22, 50] == norm[22, 40] == 0          # default: both read as bar
+    assert deep[22, 50] == 255 and deep[22, 40] == 0  # deep: bare rim white, stem black

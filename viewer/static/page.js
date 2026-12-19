@@ -148,6 +148,7 @@ let candShowAll = false;
 const ENH_MX = 14, ENH_MY = 8;
 const tenh = document.getElementById('t-enh'), enhM = document.getElementById('enh-method');
 const enhK = document.getElementById('enh-k'), enhKv = document.getElementById('enh-kval');
+const enhDeep = document.getElementById('t-enh-deep');
 let enhTimer = null;
 function pageEnh() {
   const old = svg.querySelector('.pageenh');
@@ -158,7 +159,8 @@ function pageEnh() {
   const x0 = Math.max(0, b.x - ENH_MX), y0 = Math.max(0, b.y - ENH_MY);
   const x1 = Math.min(W, b.x + b.w + ENH_MX), y1 = Math.min(H, b.y + b.h + ENH_MY);
   const im = sv('image', { class: 'pageenh', x: x0, y: y0, width: x1 - x0, height: y1 - y0, preserveAspectRatio: 'none',
-    href: `/enhance/${SHA}/${PAGE}/${b.idx}.png?method=${enhM.value}&k=${(+enhK.value).toFixed(1)}` });
+    href: `/enhance/${SHA}/${PAGE}/${b.idx}.png?method=${enhM.value}&k=${(+enhK.value).toFixed(1)}` +
+      (enhDeep && enhDeep.checked ? '&deep=1' : '') });
   im.addEventListener('click', () => openBar(b.idx));
   const pc = svg.querySelector('.pagecand');
   if (pc) svg.insertBefore(im, pc); else svg.append(im);
@@ -421,6 +423,13 @@ if (tenh) {
   };
   tenh.addEventListener('change', () => { save(); pageEnh(); });
   enhM.addEventListener('change', () => { save(); pageEnh(); });
+  if (enhDeep) {
+    enhDeep.checked = localStorage.getItem('viewer.enh.deep') === '1';
+    enhDeep.addEventListener('change', () => {
+      localStorage.setItem('viewer.enh.deep', enhDeep.checked ? '1' : '0');
+      pageEnh();
+    });
+  }
   enhK.addEventListener('input', () => {
     enhKv.textContent = (+enhK.value).toFixed(1);
     clearTimeout(enhTimer);
@@ -452,6 +461,7 @@ document.addEventListener('keydown', ev => {
   else if (k === '.') candStep(1);
   else if (k === 'b') { tb.checked = !tb.checked; sync(); }
   else if (k === 'w') { tw.checked = !tw.checked; sync(); }
+  else if (k === 'd' && enhDeep) { enhDeep.checked = !enhDeep.checked; enhDeep.dispatchEvent(new Event('change')); }
   else if (k === 'e' && tenh) { tenh.checked = !tenh.checked; tenh.dispatchEvent(new Event('change')); }
   else if (k === 'o' && tcand) { tcand.checked = !tcand.checked; tcand.dispatchEvent(new Event('change')); }
   else if (k === 'Escape' && selIdx !== null) clearSel();

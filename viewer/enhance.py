@@ -59,6 +59,7 @@ ENVELOPE_WIN = 31      # lines without long runs (noisy pages): running quantile
 ENVELOPE_Q = 0.85      # ... at this quantile (light envelope: hidden or visible ink only darkens)
 DARK_T = 40            # as ingest.bars: darker than this counts as bar interior
 UNMIX_MIN_SPAN = 8.0   # E - black below this: one gray level is > 12% of the span, not shown
+UNMIX_DEEP_SPAN = 3.0  # advanced "deep rim" mode: shown down to this span (coarse steps: 1 level = 1/3..1/8)
 GUARD = 8              # px around non-cleared bars that are never enhanced
 MX, MY = 14, 8         # window margin around the bar (inside data.crop_box)
 MODEL_METHODS = ("unmix", "residual", "along")
@@ -217,7 +218,7 @@ RED, BLUE = (214, 30, 40), (30, 90, 230)
 
 
 def enhance_array(g: np.ndarray, bars: list[tuple[int, int, int, int]], method: str, k: float,
-                  bg: float = 255.0, black: float = 0.0) -> np.ndarray:
+                  bg: float = 255.0, black: float = 0.0, min_span: float = UNMIX_MIN_SPAN) -> np.ndarray:
     """RGB uint8 of the window `g` (gray) under `method`; bars = cleared bar bboxes in window coords."""
     g = np.asarray(g, np.float64)
     k = float(min(1.0, max(0.0, k)))
@@ -230,7 +231,7 @@ def enhance_array(g: np.ndarray, bars: list[tuple[int, int, int, int]], method: 
     E, zone, _ = expected(g, bars, bg, black)
     if method == "unmix":
         span = E - black
-        ok = span >= UNMIX_MIN_SPAN
+        ok = span >= min_span
         T = np.where(ok, (g - black) / np.where(ok, span, 1.0), 0.0)
         a = 1.0 + 7.0 * k
         out = np.stack([255.0 * np.clip(1.0 - a * (1.0 - np.minimum(T, 1.0)), 0.0, 1.0)] * 3, axis=-1)
@@ -299,7 +300,7 @@ def _rects(r) -> list[tuple[int, int, int, int]]:
 
 
 def enhance_png(con, sha: str, page_no: int, idx: int, method: str = "auto", k: float | None = None,
-                scale: int = 1) -> tuple[bytes, dict] | None:
+                scale: int = 1, deep: bool = False) -> tuple[bytes, dict] | None:
     """(RGBA PNG of the bar's window, info) for a cleared bar; None if not allowed / missing."""
     rec = data.bar_record(con, sha, page_no, idx)
     if rec is None or rec[1] not in data.CANDIDATE_OK:      # purpose gate
@@ -330,7 +331,7 @@ def enhance_png(con, sha: str, page_no: int, idx: int, method: str = "auto", k: 
     _, _, share = expected(g, bars, bg, 0.0)
     chosen = "unmix" if method == "auto" else method
     k = auto_k(share) if k is None else float(k)
-    rgb = enhance_array(g, bars, chosen, k, bg, 0.0)
+    rgb = enhance_array(g, bars, chosen, k, bg, 0.0, UNMIX_DEEP_SPAN if deep else UNMIX_MIN_SPAN)
     rgba = np.dstack([rgb, np.where(mask, 0, 255).astype(np.uint8)])
     rgba[mask] = 0
     im = Image.fromarray(rgba, "RGBA")
@@ -341,4 +342,4 @@ def enhance_png(con, sha: str, page_no: int, idx: int, method: str = "auto", k: 
     im.save(buf, "PNG")
     return buf.getvalue(), {"box": box, "method": chosen, "k": k, "exact_share": round(share, 3),
                             "edges": "lossless" if share >= 0.5 else "noisy",
-                            "masked_px": int(mask.sum()), "scale": scale}
+                            "masked_px": int(mask.sum()), "scale": scale, "deep": bool(deep)}

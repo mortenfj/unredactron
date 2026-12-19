@@ -145,6 +145,58 @@ def left_padding(bar_x0: float, left_pen: float, space_px: float, no_space: bool
     return pad if -0.75 <= pad <= 3.5 else None
 
 
+OPEN_PUNCT = "<([{\"'\u201c\u2018"
+CLOSE_PUNCT = ">)]}\"'\u201d\u2019,.;:"
+
+
+def _glyph_render(ch: str, spec, x: float, base: int):
+    from render.engine import ENGINES
+    return ENGINES["freetype"].render_line(ch, spec, (x, base))
+
+
+def absorb_punct(gray: np.ndarray, pen: float, edge: float, side: str, spec, base: int, size: float,
+                 sp: float, tol: float = 0.8, max_mae: float = 28.0) -> tuple[float, str] | None:
+    """Ink between a visible pen and the bar edge that OCR did not read (typically '<' in
+    'Name <[bar]>'): if one punctuation glyph, with or without a space, explains it (column extent
+    within tol px AND the rendered glyph matches the pixels: mean abs gray error over the window's
+    ink <= max_mae), return (new pen, glyph); the new pen is past the glyph (left side) or before it
+    (right side)."""
+    y0, y1 = max(0, int(base - 0.85 * size)), min(gray.shape[0], int(base + 0.3 * size) + 1)
+    a, b = (pen + 0.5, edge - 1.0) if side == "left" else (edge + 1.0, pen - 0.5)
+    ca, cb = int(math.ceil(a)), int(math.floor(b))
+    if cb - ca < 2:
+        return None
+    obs = gray[y0:y1, ca:cb].astype(np.float64)
+    ink = np.flatnonzero((obs < 128).any(axis=0))
+    if not len(ink):
+        return None
+    xl, xr = ca + float(ink[0]), ca + float(ink[-1]) + 1
+    best = None
+    for ch in (OPEN_PUNCT if side == "left" else CLOSE_PUNCT):
+        adv = text_width(spec, ch)
+        for gap_sp in (sp, 0.0):
+            p0 = pen + gap_sp if side == "left" else pen - gap_sp - adv
+            r = _glyph_render(ch, spec, p0, base)
+            cols = np.flatnonzero(r.coverage.max(axis=0) >= 0.5)
+            if not len(cols):
+                continue
+            e0, e1 = r.left + float(cols[0]), r.left + float(cols[-1]) + 1
+            if max(abs(e0 - xl), abs(e1 - xr)) > tol:
+                continue
+            pred = np.zeros_like(obs)                       # coverage of the glyph in the window
+            h, w = r.coverage.shape
+            ys0, xs0 = max(r.top, y0), max(r.left, ca)
+            ys1, xs1 = min(r.top + h, y1), min(r.left + w, cb)
+            if ys1 > ys0 and xs1 > xs0:
+                pred[ys0 - y0:ys1 - y0, xs0 - ca:xs1 - ca] = r.coverage[ys0 - r.top:ys1 - r.top, xs0 - r.left:xs1 - r.left]
+            pg = 255.0 * (1.0 - pred)
+            m = (pg < 200) | (obs < 200)
+            mae = float(np.abs(pg - obs)[m].mean()) if m.any() else 255.0
+            if mae <= max_mae and (best is None or mae < best[0]):
+                best = (mae, p0 + adv if side == "left" else p0, ch)
+    return (best[1], best[2]) if best else None
+
+
 def estimate(page, bar: dict) -> dict | None:
     key = id(page)
     st = _cache.get(key)
@@ -161,11 +213,25 @@ def estimate(page, bar: dict) -> dict | None:
     pad = _learned()
     L = g["left_pen"]
     R = g["right_pen"]
+    absorbed = {}
+    if (g.get("unexplained_ink") or 0) > 3 and g.get("font") and g.get("baseline") is not None:
+        # punctuation the OCR dropped between the visible text and the bar ('Name <[bar]>')
+        spec_g, size_g, base_g = spec_for(g["font"], float(g["size_px"])), float(g["size_px"]), int(g["baseline"])
+        sp_g = g["space_px"] or text_width(spec_g, " ")
+        if L is not None and g["lead_px"] is not None and g["lead_px"] > 1.5:
+            hit = absorb_punct(st.page.gray, L, geom["x0"], "left", spec_g, base_g, size_g, sp_g)
+            if hit:
+                L, absorbed["left"] = hit
+                g = {**g, "left_char": hit[1], "lead_px": geom["x0"] - L}
+        if R is not None and g.get("trail_px") is not None and g["trail_px"] > 1.5:
+            hit = absorb_punct(st.page.gray, R, geom["x1"], "right", spec_g, base_g, size_g, sp_g)
+            if hit:
+                R, absorbed["right"] = hit
     sig_l = (g["left_pen_unc"] or 0) / 2 if L is not None else None
     sig_r = (g["right_pen_unc"] or 0) / 2 if R is not None else None
     size = g["size_px"] or 16.0
     sp = g["space_px"] or text_width(spec_for("times", size), " ")
-    prefix = None
+    prefix = "" if "left" in absorbed else None   # hidden text follows the absorbed glyph directly
     if L is not None and g["lead_px"] is not None and (g.get("left_char") == ":" or g["lead_px"] > sp + 2):
         # the bar may start a column (e.g. a header value after its label): other lines have a
         # column start at the bar, then the gap starts at that column, not after a space
@@ -192,7 +258,13 @@ def estimate(page, bar: dict) -> dict | None:
     sigma = math.sqrt(sig_l ** 2 + sig_r ** 2) + 0.05
     out = {"left_px": L, "right_px": R if g["right_pen"] is not None else None,
             "width_px": R - L, "sigma_px": sigma, "status": g["status"], "likely_spaces": g["likely_spaces"],
-            "space_px": sp, "font": g.get("font"), "size_px": g.get("size_px")}
+            "space_px": sp, "font": g.get("font"), "size_px": g.get("size_px"),
+            # autofit quality (exact | good | fair | poor | None) of the visible runs that gave the pens
+            "left_quality": g.get("left_quality"), "right_quality": g.get("right_quality")}
+    if absorbed:
+        out["absorbed"] = absorbed
+        if "right" in absorbed:
+            out["suffix"] = ""
     if prefix is not None:
         out["prefix"] = prefix
     return out

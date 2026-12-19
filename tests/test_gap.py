@@ -169,3 +169,28 @@ def test_straddling_angle_brackets_both_sides():
              OWord(3, "today", pens[b + 2], 18, pens[-1], 36, 0)]
     vis = PageFitter(DBPage("", "", 0, gray, words, [], "DeviceGray")).visible_words(words)
     assert [v.text for v in vis] == ["To:", "Harold", "<", ">", "today"]
+
+
+def test_absorb_dropped_angle_brackets():
+    """'Harold <[bar]>' where OCR dropped '<' and '>': the glyph ink moves the pens past the brackets."""
+    import numpy as np
+    from gap.measure import absorb_punct
+    from render.autofit import spec_for, text_width
+    from render.engine import ENGINES
+    spec = spec_for("times", 16.0)
+    text = "To: Harold <hq@example.com> today"
+    r = ENGINES["freetype"].render_line(text, spec, (10.0, 30))
+    gray = np.full((50, 420), 255.0)
+    h, w = r.coverage.shape
+    gray[r.top:r.top + h, r.left:r.left + w] *= 1.0 - r.coverage
+    gray = np.round(gray).astype(np.uint8)
+    pens = r.pens
+    a, b = text.index("<"), text.index(">")
+    x0, x1 = float(np.ceil(pens[a + 1])), float(np.floor(pens[b]))
+    gray[16:36, int(x0):int(x1)] = 0
+    sp = text_width(spec, " ")
+    left = absorb_punct(gray, pens[a - 1], x0, "left", spec, 30, 16.0, sp)      # pen after "Harold"
+    right = absorb_punct(gray, pens[b + 2], x1, "right", spec, 30, 16.0, sp)    # pen before "today"
+    assert left and left[1] == "<" and abs(left[0] - pens[a + 1]) < 0.5
+    assert right and right[1] == ">" and abs(right[0] - pens[b]) < 0.5
+    assert absorb_punct(np.full((50, 420), 255, np.uint8), pens[a - 1], x0, "left", spec, 30, 16.0, sp) is None

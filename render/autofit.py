@@ -3,6 +3,8 @@
     uv run python -m render.autofit                       # all ingested pages -> data/render/corpus_fit.parquet
     uv run python -m render.autofit --doc EFTA00037366    # one document, verbose
     uv run python -m render.autofit --workers 6 --limit 50
+    uv run python -m render.autofit --cleared             # pages with gate-cleared bars not yet fitted,
+                                                          # appended to corpus_fit.parquet
 
 Text hypothesis = the OCR text-layer words stored by ingest (words table). For every OCR line:
 
@@ -705,24 +707,40 @@ def select_pages(con, doc=None, per_doc: int | None = None) -> list[tuple[str, s
     return sorted(out, key=lambda t: (t[1], t[2]))
 
 
+def cleared_pages(con, done: set) -> list[tuple[str, str, int]]:
+    """Pages holding a gate-cleared (non_victim_likely) bar on a text line, minus pages in `done`."""
+    want = {(s, int(p)) for s, p in con.execute(
+        "SELECT DISTINCT b.doc_sha256, b.page_no FROM bars b JOIN bar_purpose u "
+        "USING (doc_sha256, page_no, idx) WHERE u.purpose='non_victim_likely' AND b.line_id IS NOT NULL")}
+    return [t for t in list_pages(con) if (t[0], t[2]) in want and (t[0], t[2]) not in done]
+
+
 def run_corpus(db=DB, doc=None, workers=6, limit=None, out=None, per_doc=None, max_lines=None,
-               checkpoint: int = 25) -> "pd.DataFrame":
+               checkpoint: int = 25, cleared: bool = False) -> "pd.DataFrame":
     import pandas as pd
     from multiprocessing import Pool
 
+    out = Path(out) if out else OUT / "corpus_fit.parquet"
+    out.parent.mkdir(parents=True, exist_ok=True)
+    keep = None
     con = connect(db)
-    pages = select_pages(con, doc, per_doc)
+    if cleared:
+        keep = pd.read_parquet(out) if out.exists() else pd.DataFrame()
+        done = set(zip(keep.sha, keep.page.astype(int))) if len(keep) else set()
+        pages = cleared_pages(con, done)
+        print(f"cleared-bar pages to fit: {len(pages)} (already fitted: {len(done)} pages)", flush=True)
+    else:
+        pages = select_pages(con, doc, per_doc)
     con.close()
     if limit:
         pages = pages[:limit]
     tasks = [(str(db), s, p, max_lines) for s, _, p in pages]
-    out = Path(out) if out else OUT / "corpus_fit.parquet"
-    out.parent.mkdir(parents=True, exist_ok=True)
     rows = []
     t0 = time.time()
 
     def save():
-        pd.DataFrame(rows).to_parquet(out, index=False)
+        new = pd.DataFrame(rows)
+        (pd.concat([keep, new], ignore_index=True) if keep is not None and len(keep) else new).to_parquet(out, index=False)
 
     if workers <= 1:
         for k, t in enumerate(tasks):
@@ -736,7 +754,7 @@ def run_corpus(db=DB, doc=None, workers=6, limit=None, out=None, per_doc=None, m
                     print(f"  {k + 1}/{len(tasks)} pages, {len(rows)} runs, {time.time() - t0:.0f}s", flush=True)
     save()
     df = pd.DataFrame(rows)
-    print(f"wrote {out}: {len(df)} runs from {len(tasks)} pages in {time.time() - t0:.0f}s")
+    print(f"wrote {out}: {len(df)} new runs from {len(tasks)} pages in {time.time() - t0:.0f}s")
     return df
 
 
@@ -820,6 +838,8 @@ def main(argv=None) -> None:
     ap.add_argument("--summary", action="store_true", help="only summarise an existing corpus_fit.parquet")
     ap.add_argument("--per-doc", type=int, help="at most N pages per document (bar pages first)")
     ap.add_argument("--max-lines", type=int, help="at most N lines per page (bar lines first)")
+    ap.add_argument("--cleared", action="store_true",
+                    help="fit only pages with gate-cleared bars that the output file lacks; append to it")
     a = ap.parse_args(argv)
     if a.summary:
         import pandas as pd
@@ -831,7 +851,7 @@ def main(argv=None) -> None:
     out = a.out
     if a.doc and not out:
         out = OUT / f"autofit_{a.doc}.parquet"
-    df = run_corpus(a.db, a.doc, a.workers, a.limit, out, a.per_doc, a.max_lines)
+    df = run_corpus(a.db, a.doc, a.workers, a.limit, out, a.per_doc, a.max_lines, cleared=a.cleared)
     if a.doc and len(df):
         import pandas as pd
         with pd.option_context("display.width", 250, "display.max_colwidth", 60, "display.max_rows", 200):

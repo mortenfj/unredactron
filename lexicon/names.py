@@ -11,6 +11,8 @@ import re
 import unicodedata
 from dataclasses import dataclass, field
 
+from .hygiene import glued_name_token
+
 # ---------------------------------------------------------------------------
 # Normalization
 # ---------------------------------------------------------------------------
@@ -210,11 +212,12 @@ def clean_display(s: str) -> str:
     return s
 
 
-def parse_person_name(raw: str) -> ParsedName | None:
+def parse_person_name(raw: str, reject_glued: bool = True) -> ParsedName | None:
     """Parse a display string into a person name, or None if it does not look like one.
 
     Accepts "First [Middle..] Last", "Last, First [M.]", "FIRST LAST", "first last",
-    "F. Last" (first_is_initial) and "First L." (last_is_initial).
+    "F. Last" (first_is_initial) and "First L." (last_is_initial). Names with address text glued
+    into a token ("Pellgmailcom") are rejected unless reject_glued is False.
     """
     if not raw:
         return None
@@ -245,6 +248,8 @@ def parse_person_name(raw: str) -> ParsedName | None:
         return None
     if any(t.lower().rstrip(".") in NON_NAME_WORDS and t.lower() not in PARTICLES for t in toks):
         return None
+    if reject_glued and any(glued_name_token(t) for t in toks):
+        return None  # address text glued into the name by OCR ("Pellgmailcom")
     # last name: final token plus preceding lowercase particles
     i = len(toks) - 1
     last_toks = [toks[i]]

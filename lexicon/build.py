@@ -26,6 +26,7 @@ from pathlib import Path
 import pandas as pd
 
 from . import extract
+from .hygiene import canonical_domains, cluster_addresses, glued_name_token, junk_reason, skeleton
 from .names import (NICK2FORMAL, ParsedName, email_local_parts, generate_variants, nickname_variants,
                     parse_participant, parse_person_name, person_key, slug, split_header_value, variant_key)
 
@@ -68,12 +69,92 @@ def explode_participants(m: pd.DataFrame) -> pd.DataFrame:
 
 
 # ---------------------------------------------------------------------------
+# 1b. address hygiene (lexicon/hygiene.py): junk, domain look-alikes, OCR garble clusters
+# ---------------------------------------------------------------------------
+
+GLUE_HUB_MIN = 200   # a local part seen this often (all domains) is a "hub" for glued-name checks
+
+
+def clean_addresses(m: pd.DataFrame) -> tuple[pd.DataFrame, dict]:
+    """Rewrite m['address'] in place of OCR garbles, before any address -> person step.
+
+    A. structurally broken addresses -> '' (the display name is kept)
+    B. look-alikes of the most frequent domains -> that domain; then unknown TLDs -> ''
+    C. same-domain / near-domain OCR garbles -> their canonical address (pairings merge into it)
+    Returns (m, info): info['flag'] holds far-domain garbles of hub addresses {addr: (hub, rule)},
+    info['hubs'] the hub local parts (for glued display names), info['stats'] counts only."""
+    has = m["address"] != ""
+    counts = m.loc[has].groupby("address")["n"].sum()
+    reason = {a: junk_reason(a, check_tld=False) for a in counts.index}
+    dom_n: Counter = Counter()
+    for a, n in counts.items():
+        if reason[a] is None:
+            dom_n[a.split("@")[1]] += int(n)
+    cmap = canonical_domains(dom_n)
+    rewrite: dict[str, str] = {}
+    for a in counts.index:
+        if reason[a] is not None:
+            rewrite[a] = ""
+            continue
+        loc, dom = a.split("@")
+        a2 = f"{loc}@{cmap.get(dom, dom)}"
+        reason[a] = junk_reason(a2)
+        rewrite[a] = "" if reason[a] else a2
+    c2: Counter = Counter()
+    for a, n in counts.items():
+        if rewrite[a]:
+            c2[rewrite[a]] += int(n)
+    merge, flag = cluster_addresses(dict(c2))
+    final = {a: (merge[a2][0] if a2 in merge else a2) for a, a2 in rewrite.items()}
+    m.loc[has, "address"] = m.loc[has, "address"].map(final)
+    loc_n: Counter = Counter()
+    for a, n in c2.items():
+        if a not in merge:
+            loc_n[a.split("@")[0]] += n
+    hubs = frozenset(l for l, n in loc_n.items() if n >= GLUE_HUB_MIN and len(l) >= 8)
+    junk = Counter(r for r in reason.values() if r)
+    junk_occ = Counter()
+    for a, n in counts.items():
+        if reason[a]:
+            junk_occ[reason[a]] += int(n)
+    stats = {
+        "addresses_in": int(len(counts)),
+        "junk_dropped": dict(junk), "junk_dropped_occurrences": dict(junk_occ),
+        "domains_canonicalized": int(len(cmap)),
+        "addresses_domain_canonicalized": int(sum(1 for a in counts.index if not reason[a]
+                                                  and a.split("@")[1] in cmap)),
+        "garbles_merged": dict(Counter(r for _, r in merge.values())),
+        "garble_clusters": int(len({t for t, _ in merge.values()})),
+        "far_domain_flagged": dict(Counter(r for _, r in flag.values())),
+        "glue_hubs": int(len(hubs)),
+        "addresses_out": int(len(set(final.values()) - {""})),
+    }
+    return m, {"flag": flag, "hubs": hubs, "stats": stats}
+
+
+def _local_names_owner(addr: str, key: str) -> bool:
+    """The local part contains a name part (>= 3 chars) of the person key."""
+    loc = re.sub(r"[^a-z]", "", addr.split("@")[0])
+    return any(len(t) >= 3 and t in loc for t in key.split("-"))
+
+
+# ---------------------------------------------------------------------------
 # 2. resolve displays/addresses to person keys
 # ---------------------------------------------------------------------------
 
-def resolve(m: pd.DataFrame) -> tuple[pd.DataFrame, dict]:
+def resolve(m: pd.DataFrame, hygiene: dict | None = None) -> tuple[pd.DataFrame, dict]:
+    hygiene = hygiene or {}
+    hubs = hygiene.get("hubs", frozenset())
+    flag = hygiene.get("flag", {})
     disp = m["display"].fillna("").drop_duplicates()
     parsed: dict[str, ParsedName | None] = {d: parse_person_name(d) for d in disp}
+    # phantom persons: display names with address text glued in ("Oswin Pellqmailcom")
+    if hubs:
+        for d, p in parsed.items():
+            if p is not None and any(glued_name_token(t, hubs) for t in [p.first, *p.middle, *p.last.split()]):
+                parsed[d] = None
+    glued = sum(1 for d, p in parsed.items() if p is None and any(glued_name_token(t, hubs) for t in d.split())
+                and parse_person_name(d, reject_glued=False) is not None)
     m["parsed_ok"] = m["display"].map(lambda d: parsed.get(d) is not None)
 
     def full_key(d):
@@ -109,10 +190,18 @@ def resolve(m: pd.DataFrame) -> tuple[pd.DataFrame, dict]:
         tot = g["n"].sum()
         if g["n"].iloc[0] / tot >= 0.6:
             addr_key[addr] = g["key"].iloc[0]
+    # far-domain garbles of a hub address must not give an unrelated person an address: keep the
+    # owner only when it is the hub's owner or the local part carries the owner's name
+    suspects = {}
+    for addr, (hub, _rule) in flag.items():
+        owner = addr_key.get(addr)
+        if owner is not None and owner != addr_key.get(hub) and not _local_names_owner(addr, owner):
+            del addr_key[addr]
+            suspects[addr] = addr_key.get(hub)
     known = set(m["key"].dropna())
     # unpaired addresses: local part first.last / first_last -> known person
     for addr in m.loc[(m["address"] != ""), "address"].drop_duplicates():
-        if addr in addr_key:
+        if addr in addr_key or addr in suspects:
             continue
         local = addr.split("@")[0]
         mm = re.fullmatch(r"([a-z]{2,})[._]([a-z]{2,})", local)
@@ -153,7 +242,8 @@ def resolve(m: pd.DataFrame) -> tuple[pd.DataFrame, dict]:
     need = m["key"].isna() & m["display"].isin(init_map.keys())
     m.loc[need, "key"] = m.loc[need, "display"].map(init_map)
     m["via_initial"] = need & m["key"].notna()
-    return m, {"parsed": parsed, "addr_key": addr_key, "nick_map": nick_map}
+    return m, {"parsed": parsed, "addr_key": addr_key, "nick_map": nick_map, "suspects": suspects,
+               "stats": {"phantom_displays_rejected": glued, "far_domain_owner_suppressed": len(suspects)}}
 
 
 # ---------------------------------------------------------------------------
@@ -198,8 +288,12 @@ def build(include_docs: bool = True, processes: int = 8, out: Path = OUT, min_ta
     m = pd.concat([m, cand], ignore_index=True)
     _log(f"exploding participants ({len(m):,} rows)")
     m = explode_participants(m)
+    _log("address hygiene")
+    m, hyg = clean_addresses(m)
+    _log(json.dumps(hyg["stats"], default=int))
     _log(f"resolving {m['display'].nunique():,} distinct display strings")
-    m, info = resolve(m)
+    m, info = resolve(m, hyg)
+    hyg_stats = {**hyg["stats"], **info["stats"]}
     parsed = info["parsed"]
     attributed = m.dropna(subset=["key"]).copy()
     attributed = attributed[attributed["key"].str.len() > 3]
@@ -219,6 +313,7 @@ def build(include_docs: bool = True, processes: int = 8, out: Path = OUT, min_ta
     # --- persons: canonical first/last/middle from full surfaces
     full_rows = attributed[attributed["kind"].isin(["full", "full_middle", "last_first", "upper_full"])]
     canon = {}
+    mixed_case: set[str] = set()   # persons attested in mixed case ("Oswin Pell", not "OSWIN PELL")
     for key, g in full_rows.groupby("key"):
         best = Counter()
         mids = Counter()
@@ -231,6 +326,8 @@ def build(include_docs: bool = True, processes: int = 8, out: Path = OUT, min_ta
             best[(p.first, p.last)] += weight
             if p.middle:
                 mids[" ".join(p.middle)] += n
+            if not (d.isupper() or d.islower()):
+                mixed_case.add(key)
         if best:
             (f, l), _ = best.most_common(1)[0]
             canon[key] = (f, l, mids.most_common(1)[0][0].split() if mids else [])
@@ -286,6 +383,10 @@ def build(include_docs: bool = True, processes: int = 8, out: Path = OUT, min_ta
         if key in canon:
             add(key, addr, "email", attested_src="email_header")
             add(key, addr.split("@")[0], "email_local", attested_src="email_header")
+    # far-domain OCR garbles of a hub address: kept as a weak hint on the hub's owner only
+    for addr, key in info["suspects"].items():
+        if key in canon:
+            add(key, addr, "email_ocr_suspect", attested_src="email_header")
 
     variants = pd.DataFrame(vrows.values())
     variants["attested_in"] = variants["attested_in"].map(lambda s: ",".join(sorted(s)))
@@ -380,7 +481,7 @@ def build(include_docs: bool = True, processes: int = 8, out: Path = OUT, min_ta
     persons["n_mentions"] = persons[[c for c in persons.columns if c.startswith("n_") and c not in
                                      ("n_sources", "n_threads")]].sum(axis=1)
     # OCR-suspect: edit distance 1 (in first or last slug) from a person with >= 10x the mentions
-    persons["ocr_suspect_of"] = _ocr_suspects(persons)
+    persons["ocr_suspect_of"] = _ocr_suspects(persons, mixed_case)
     # victim context (person-specific variants only)
     vs = variants[variants["kind"].isin(SPECIFIC_KINDS | {"title_last"}) & (variants["n_persons_sharing"] == 1)]
     persons["victim_near"] = persons["person_key"].map(vs.groupby("person_key")["victim_near"].sum()).fillna(0).astype("int64")
@@ -437,6 +538,7 @@ def build(include_docs: bool = True, processes: int = 8, out: Path = OUT, min_ta
 
     summary = postprocess(out)
     summary.update({
+        "address_hygiene": hyg_stats,
         "excluded_victim_context": int(len(excl_keys)),
         "text_scan_docs": stats["n_docs_total"] if stats else 0,
         "text_scan_victim_context_docs": stats["n_victim_docs_total"] if stats else 0,
@@ -570,11 +672,29 @@ def _ocr_similar(a: str, b: str) -> bool:
     return _lev(a, b) <= (2 if min(len(a), len(b)) >= 6 else 1)
 
 
-def _ocr_suspects(persons: pd.DataFrame) -> list:
-    """For each person, the key of a >= 10x more frequent person whose first (or last) name matches
-    exactly and whose other name part is OCR-similar; None otherwise."""
+_GARBLE_MARKS = re.compile(r"^l[^aeiouyl]|[0-9]|vv|ii|[^aeiou]{5}")
+
+
+def _garble_score(key: str) -> int:
+    """Rough count of OCR-looking features in a person key ('lttihadieh' scores, 'oswin-pell' not)."""
+    return sum(len(_GARBLE_MARKS.findall(part)) for part in key.split("-"))
+
+
+def _ocr_suspects(persons: pd.DataFrame, mixed_case: set[str] | None = None) -> list:
+    """For each person, the key of a >= 10x more frequent person it is an OCR misreading of; None
+    otherwise. Two rules:
+      * first (or last) name equal and the other part OCR-similar (_ocr_similar);
+      * confusion-skeleton twins (hygiene.skeleton of first and last both equal).
+    Both only when the frequent form looks at least as clean as the rare one: attested in mixed
+    case if the rare one is, and no more OCR-looking features (_garble_score). A frequent garble
+    does not swallow the correct spelling."""
     tot = dict(zip(persons["person_key"], persons["n_mentions"]))
     fl = {k: (slug(f), slug(l)) for k, f, l in zip(persons["person_key"], persons["first"], persons["last"])}
+    mixed = mixed_case if mixed_case is not None else set(tot)
+
+    def cleaner(o: str, k: str) -> bool:  # o may be the canonical form of k
+        return not (k in mixed and o not in mixed) and _garble_score(o) <= _garble_score(k)
+
     res = {}
     for pos in (0, 1):
         groups = defaultdict(list)
@@ -586,9 +706,25 @@ def _ocr_suspects(persons: pd.DataFrame) -> list:
                 continue
             for k in keys:
                 for o in big:
-                    if o != k and tot[o] >= 10 * max(tot[k], 1) and _ocr_similar(fl[k][pos], fl[o][pos]):
+                    if o != k and tot[o] >= 10 * max(tot[k], 1) and _ocr_similar(fl[k][pos], fl[o][pos]) \
+                            and cleaner(o, k):
                         if k not in res or tot[o] > tot[res[k]]:
                             res[k] = o
+    twins = defaultdict(list)
+    for k, (f, l) in fl.items():
+        twins[(skeleton(f), skeleton(l))].append(k)
+    for keys in twins.values():
+        if len(keys) < 2:
+            continue
+        keys = sorted(keys, key=lambda k: -tot[k])
+        for o in keys:
+            if tot[o] < 20:
+                break
+            for k in keys:
+                if k == o or k in res or tot[o] < 10 * max(tot[k], 1):
+                    continue
+                if cleaner(o, k):
+                    res[k] = o
     # follow chains (a -> b -> c) to the most frequent root
     for k in list(res):
         seen = {k}

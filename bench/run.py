@@ -219,6 +219,56 @@ def gap_renderer(dicts: Dictionaries, gap_fn: Callable, name: str, pages: Callab
     return method
 
 
+def gap_pixels(dicts: Dictionaries, gap_fn: Callable, name: str, pages: Callable, tol: float = 0.5,
+               n_rerank: int = 60) -> Callable:
+    """gap_renderer's width ranking, then the n_rerank best-fitting candidates reranked by width
+    log-likelihood + pixel evidence (evidence.pixels: rendered candidate + fitted bar vs the pixels
+    around the bar, as a log-likelihood ratio against random same-width strings). The others follow
+    in width order. Confidence = softmax posterior of the top candidate over the reranked set."""
+    from evidence import pixels as PX
+
+    def method(c: BarCase) -> Prediction | None:
+        if c.det is None:
+            return None
+        page = pages(c.doc, c.page)
+        g = gap_fn(page, c.det)
+        if not g:
+            return None
+        lt, rt = c.det.get("left_word_text"), c.det.get("right_word_text")
+        lt = lt if isinstance(lt, str) and lt else None
+        rt = rt if isinstance(rt, str) and rt else None
+        pre, suf = default_blanks(lt, rt)
+        pre, suf = g.get("prefix", pre), g.get("suffix", suf)
+        if g.get("right_px") is None:
+            suf = ""
+        d = dicts.by_kind[c.kind]
+        right = rt[0] if (rt and g.get("right_px") is not None) else None
+        err = d.gap_widths(pre, suf, right) - g["width_px"]
+        sig = g.get("sigma_px") or tol
+        t = max(tol, 2 * sig)
+        order = np.argsort(np.abs(err), kind="stable")[:MAX_CANDS]
+        n_fit = int((np.abs(err) <= t).sum())
+        words = [d.words[i] for i in order]
+        top = words[:n_rerank]
+        ctx = PX.context_from_page(page, c.det, g)
+        if ctx is None:
+            llr = [0.0] * len(top)
+        else:
+            res = PX.score_candidates(page.gray, c.det, g, top, ctx, pre, suf)
+            llr = [r["loglik_ratio"] for r in res]
+        comb = PX.combine(err[order[:n_rerank]], sig, llr)
+        post = PX.posterior(comb)
+        rest = -1e6 - np.abs(err[order[n_rerank:]])
+        scores = np.concatenate([comb, rest])
+        o2 = np.argsort(-scores, kind="stable")
+        return Prediction([words[i] for i in o2], [float(scores[i]) for i in o2], float(post.max()), n_fit,
+                          {"n_within_0.25": int((np.abs(err) <= 0.25).sum()),
+                           "n_within_0.5": int((np.abs(err) <= 0.5).sum()),
+                           "n_within_1": int((np.abs(err) <= 1.0).sum())})
+    method.__name__ = name
+    return method
+
+
 # --------------------------------------------------------------------------- metrics
 def rank_stats(pred: Prediction | None, answer: str) -> dict:
     """Expected top-k under random tie-breaking, coverage, ambiguity."""
@@ -341,6 +391,7 @@ def evaluate(bench_dir: Path = DEFAULT_DIR, split: str = "dev", methods: list[st
         fn = load_gap_fn(gap)
         gap_fns[gap] = fn
         registry[f"gap[{gap}]+renderer"] = gap_renderer(dicts, fn, f"gap[{gap}]+renderer", pages)
+        registry[f"gap[{gap}]+pixels"] = gap_pixels(dicts, fn, f"gap[{gap}]+pixels", pages)
     names = methods or list(registry)
 
     cases = [BarCase(t["doc"], t["page"], t["bar_id"], t["kind"], d, t)

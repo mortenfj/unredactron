@@ -136,13 +136,27 @@ function candShow(i) {
   }
 }
 
+let candShowAll = false;
+let candLast = null;
+function rerenderCandidates() {
+  if (!candLast) return;
+  const [sec, ov, node] = candLast;
+  const fresh = renderCandidates(sec, ov);
+  node.replaceWith(fresh);
+}
+
 function renderCandidates(sec, ov) {
   const d = sec.data;
   const box = el('div', { class: 'sec-p cands' },
-    el('h3', {}, sec.title, el('span', { class: 'st ok' }, 'width only')),
+    el('h3', {}, sec.title, el('span', { class: 'st ok' }, 'trust levels')),
     el('div', { class: 'cap' }, 'source: ' + sec.source),
     el('p', { class: 'hyp' }, el('b', {}, 'Hypotheses'),
-      'These fit the width; width alone cannot identify the text.'));
+      'These fit the width; width alone cannot identify the text. Trust levels: ',
+      el('span', { class: 'evl t-supported' }, 'Supported'), ' seen in the corpus and its person is named on the line or page; ',
+      el('span', { class: 'evl t-plausible' }, 'Plausible'), ' one of the two; ',
+      el('span', { class: 'evl t-width_only' }, 'Fits (width only)'), ' neither. All of these remain hypotheses.'));
+  candLast = [sec, ov, box];
+  const bt = d.n_fit_by_tier || {};
   const src = Object.entries(d.n_fit_by_source || {}).map(([k, v]) => `${k} ${v}`).join(', ') || '-';
   box.append(kv({
     slot: d.slot, status: d.status,
@@ -151,14 +165,20 @@ function renderCandidates(sec, ov) {
     'gap status': d.gap_status, 'pool size': d.pool_size,
     'ambiguity (fit)': d.n_fit, 'fit per source': src,
     'context persons': d.context_persons, 'fits of a context person': d.n_fit_context,
+    'fits per trust level': Object.keys(bt).length
+      ? `supported ${bt.supported || 0} · plausible ${bt.plausible || 0} · width only ${bt.width_only || 0}` : '-',
   }));
   cand = null;
   if (d.status !== 'ok') {
     box.append(el('p', { class: 'cap' }, d.status === 'skipped' ? 'Slot type not attempted.' : 'Gap could not be measured; no candidates.'));
     return box;
   }
-  const list = d.candidates || [];
-  if (!list.length) { box.append(el('p', { class: 'cap' }, 'Nothing fits the width.')); return box; }
+  const all = d.candidates || [];
+  if (!all.length) { box.append(el('p', { class: 'cap' }, 'Nothing fits the width.')); return box; }
+  // hide width-only fits when at least one better candidate exists (toggle to show all)
+  const better = all.some(c => c.evidence_tier && !['width_only', 'none'].includes(c.evidence_tier));
+  const showAll = !better || candShowAll;
+  const list = showAll ? all : all.filter(c => c.evidence_tier !== 'width_only');
   cand = { d, list, i: 0, idx: selIdx, rows: [], info: (ov && ov.data) || {}, img: null, cap: null };
   // overlay
   const info = cand.info;
@@ -184,24 +204,32 @@ function renderCandidates(sec, ov) {
   // list
   const extra = d.extra_scores || [];
   const t = el('table', { class: 'list cl' });
-  t.append(el('tr', {}, ...['#', 'text', 'evidence', 'err px', 'ctx', ...extra, 'fits', 'prior', 'source']
+  t.append(el('tr', {}, ...['#', 'text', 'trust', 'err px', 'ctx', 'page', 'docs', ...extra, 'fits', 'prior', 'source']
     .map(h => el('th', {}, h))));
   list.forEach((c, k) => {
     const tr = el('tr', { class: c.fits ? '' : 'nofit' },
       el('td', {}, c.rank), el('td', { class: 'cand' }, c.text),
-      el('td', {}, el('span', { class: 'evl' + (c.fits ? '' : ' no') }, c.evidence_label)),
+      el('td', {}, el('span', { class: 'evl t-' + (c.evidence_tier || 'width_only') + (c.fits ? '' : ' no') }, c.evidence_label)),
       el('td', {}, fmt(c.err, 2)),
-      el('td', { title: 'belongs to a person named in visible context' }, c.context_person ? '●' : ''),
+      el('td', { title: 'belongs to a person named on this line (or the gate role)' }, c.context_person ? '●' : ''),
+      el('td', { title: 'its person is named in the visible text of this page' }, c.person_on_page ? '●' : ''),
+      el('td', { title: 'corpus documents the exact text occurs in (0 = generated, never seen)' },
+        c.n_docs === undefined ? '-' : String(c.n_docs)),
       ...extra.map(x => el('td', {}, fmt(c[x], 2))),
       el('td', {}, c.fits ? 'yes' : 'no'), el('td', {}, fmt(c.prior, 2)), el('td', {}, c.source || '-'));
     tr.addEventListener('click', () => { if (cand) candShow(k); });
     cand.rows.push(tr);
     t.append(tr);
   });
+  const nHidden = all.length - list.length;
+  const tog = el('button', { type: 'button', class: 'linkbtn' },
+    showAll ? (better ? 'hide width-only fits' : '') : `show ${nHidden} width-only fits`);
+  tog.addEventListener('click', () => { candShowAll = !candShowAll; rerenderCandidates(); });
   box.append(el('h3', {}, `Candidates (${list.filter(c => c.fits).length} of ${d.n_fit} fitting shown` +
-    (list.some(c => !c.fits) ? ', then the nearest that do not fit)' : ')')), el('div', { class: 'tw' }, t),
-    el('p', { class: 'cap' }, 'Ranked: person named in visible context first, then corpus prior, then width error. ' +
-      'Evidence level "Fits (width only)" means the text has the right width and nothing more.'));
+    (list.some(c => !c.fits) ? ', then the nearest that do not fit)' : ')'), better ? tog : ''), el('div', { class: 'tw' }, t),
+    el('p', { class: 'cap' }, 'Ranked: trust level first, then a person named on the line, then how many corpus ' +
+      'documents contain the text, then prior, then width error. "Fits (width only)" means the text has the right ' +
+      'width and nothing more.'));
   if (cand.img) candShow(0);
   else cand.rows[0].classList.add('on');
   return box;

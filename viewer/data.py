@@ -392,9 +392,13 @@ def bar_crop_png(con, sha: str, page_no: int, idx: int, scale: int) -> bytes | N
 # ---------------------------------------------------------------- candidates (Phase 3)
 # Candidate text is shown ONLY for bars whose purpose is non_victim_likely. Every query below
 # joins the purpose source and requires that class in SQL, and each row is checked again here.
-CAND_KNOWN_KEYS = {"text", "err", "source", "person", "prior", "fits", "context_person", "evidence"}
+CAND_KNOWN_KEYS = {"text", "err", "source", "person", "prior", "fits", "context_person", "evidence",
+                   "tier", "n_docs", "person_on_page"}
 TOP_SHOWN_MAX_FIT = 20  # list page: the top candidate is shown only when this few fit
-EVIDENCE_LABEL = {"fits": "Fits (width only)", "supported": "Supported", "corroborated": "Corroborated"}
+EVIDENCE_LABEL = {"fits": "Fits (width only)", "width_only": "Fits (width only)", "plausible": "Plausible",
+                  "supported": "Supported", "corroborated": "Corroborated"}
+# trust tiers written by candidates.generate (cand-v4+), low to high
+TIER_ORDER = ("width_only", "plausible", "supported", "corroborated")
 
 
 def _cleared_sql(con) -> tuple[str, str] | None:
@@ -412,10 +416,26 @@ def _has_candidates(con) -> bool:
     return "bar_candidates" in _tables(con)
 
 
-def _evidence(c: dict) -> str:
+def _tier(c: dict) -> str:
+    """Trust tier of a candidate: 'none' when it does not fit; rows from before tiers are width_only."""
     if not c.get("fits"):
-        return "Does not fit"
-    return EVIDENCE_LABEL.get(str(c.get("evidence") or "fits").lower(), EVIDENCE_LABEL["fits"])
+        return "none"
+    t = str(c.get("tier") or c.get("evidence") or "width_only").lower()
+    t = "width_only" if t == "fits" else t
+    return t if t in TIER_ORDER else "width_only"
+
+
+def _evidence(c: dict) -> str:
+    t = _tier(c)
+    return "Does not fit" if t == "none" else EVIDENCE_LABEL[t]
+
+
+def _json_obj(v) -> dict:
+    try:
+        o = json.loads(v or "{}")
+    except (TypeError, ValueError):
+        return {}
+    return o if isinstance(o, dict) else {}
 
 
 def bar_candidates(con, sha: str, page_no: int, idx: int) -> dict | None:
@@ -450,7 +470,7 @@ def bar_candidates(con, sha: str, page_no: int, idx: int) -> dict | None:
         for k, v in c.items():
             if k not in CAND_KNOWN_KEYS and k not in extra and (v is None or isinstance(v, (int, float, str))):
                 extra.append(k)
-        out_c.append({**c, "rank": i + 1, "evidence_label": _evidence(c)})
+        out_c.append({**c, "rank": i + 1, "evidence_label": _evidence(c), "evidence_tier": _tier(c)})
     return {
         "slot": r["slot"], "status": r["status"], "font": r["font"], "size_px": r["size_px"],
         "gap_px": r["gap_px"], "sigma_px": r["sigma_px"], "tol_px": r["tol_px"],
@@ -460,6 +480,7 @@ def bar_candidates(con, sha: str, page_no: int, idx: int) -> dict | None:
         "context_persons": r["context_persons"] if "context_persons" in keys else None,
         "n_fit_context": r["n_fit_context"] if "n_fit_context" in keys else None,
         "method": r["method"] if "method" in keys else None,
+        "n_fit_by_tier": _json_obj(r["n_fit_by_tier"]) if "n_fit_by_tier" in keys else {},
         "candidates": out_c, "extra_scores": extra,
     }
 
@@ -473,30 +494,40 @@ def candidate_bars(con) -> list[dict]:
         return []
     join, where = cl
     pexpr, _, _ = purpose_sql(con)
+    tiers = ", c.n_fit_by_tier" if "n_fit_by_tier" in {r[1] for r in con.execute("PRAGMA table_info(bar_candidates)")} \
+        else ", NULL AS n_fit_by_tier"
     q = (f"SELECT c.doc_sha256, c.page_no, c.idx, c.slot, c.status, c.gap_px, c.sigma_px, c.n_fit, "
-         f"c.n_fit_context, c.context_persons, c.candidates, d.filename, {pexpr} AS _purpose "
+         f"c.n_fit_context, c.context_persons, c.candidates{tiers}, d.filename, {pexpr} AS _purpose "
          f"FROM bar_candidates c JOIN bars b ON b.doc_sha256=c.doc_sha256 AND b.page_no=c.page_no "
          f"AND b.idx=c.idx {join} LEFT JOIN documents d ON d.sha256=c.doc_sha256 WHERE {where}")
     out = []
     for r in con.execute(q):
         if normalize_purpose(r["_purpose"]) not in CANDIDATE_OK:
             continue
-        top = None
-        if r["status"] == "ok" and r["n_fit"] and r["n_fit"] <= TOP_SHOWN_MAX_FIT:
+        top, top_tier = None, None
+        by_tier = _json_obj(r["n_fit_by_tier"])
+        if r["status"] == "ok" and r["n_fit"]:
             try:
                 first = (json.loads(r["candidates"] or "[]") or [None])[0]
             except ValueError:
                 first = None
             if isinstance(first, dict) and first.get("fits"):
-                top = first.get("text")
+                t = _tier(first)
+                # list page: show the top candidate when few fit, or when it is supported or better
+                if r["n_fit"] <= TOP_SHOWN_MAX_FIT or TIER_ORDER.index(t) >= TIER_ORDER.index("supported"):
+                    top, top_tier = first.get("text"), t
         out.append({"sha": r["doc_sha256"], "page_no": r["page_no"], "idx": r["idx"],
                     "filename": r["filename"], "slot": r["slot"], "status": r["status"],
                     "gap_px": r["gap_px"], "sigma_px": r["sigma_px"], "n_fit": r["n_fit"],
                     "n_fit_context": r["n_fit_context"], "context_persons": r["context_persons"],
-                    "top": top})
+                    "top": top, "top_tier": top_tier, "top_label": EVIDENCE_LABEL.get(top_tier or "", None),
+                    "n_fit_by_tier": by_tier,
+                    "best_tier": max((t for t in TIER_ORDER if (by_tier.get(t) or 0) > 0),
+                                     key=TIER_ORDER.index, default=None)})
     order = {"ok": 0, "no_gap": 1, "skipped": 2}
-    # 1 fit first, then 2, 3, ...; bars where nothing fits come after; unscored rows last
-    out.sort(key=lambda d: (order.get(d["status"], 3), d["n_fit"] == 0,
+    # best trust tier first; within it 1 fit first, then 2, 3, ...; nothing fits after; unscored last
+    out.sort(key=lambda d: (order.get(d["status"], 3),
+                            -TIER_ORDER.index(d["best_tier"]) if d["best_tier"] else 1, d["n_fit"] == 0,
                             d["n_fit"] if d["n_fit"] is not None else 1 << 30,
                             d["filename"] or "", d["page_no"], d["idx"]))
     return out

@@ -405,3 +405,12 @@ def test_overlay_fonts_match_renderer():
     assert set(overlay.FONT_FILES) == set(autofit.FONTS)
     for k, p in autofit.FONTS.items():
         assert overlay.FONT_FILES[k].name == p.rsplit("/", 1)[-1], k
+
+
+def test_candidate_trust_tiers():
+    from viewer.data import _evidence, _tier
+    assert _tier({"fits": True, "tier": "supported"}) == "supported"
+    assert _evidence({"fits": True, "tier": "plausible"}) == "Plausible"
+    assert _evidence({"fits": True}) == "Fits (width only)"            # rows from before tiers
+    assert _evidence({"fits": True, "tier": "bogus"}) == "Fits (width only)"
+    assert _evidence({"fits": False, "tier": "near_miss"}) == "Does not fit"

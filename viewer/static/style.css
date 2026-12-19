@@ -532,6 +532,9 @@ ol.status-strip { list-style: none; margin: 0; padding: 0; }
 /* trust tiers: width-only stays dashed/neutral; plausible and supported get solid, coloured frames */
 .evl.t-plausible { border-style: solid; border-color: var(--p-sp); color: var(--p-sp); }
 .evl.t-supported { border-style: solid; border-color: var(--p-nv); color: var(--p-nv); background: #27a57f1a; }
+.list td.llr { font-variant-numeric: tabular-nums; text-align: right; }
+.list td.llr.pos { color: var(--p-nv); }
+.list td.llr.neg { color: #d6285a; }
 .evl.t-corroborated { border-style: solid; border-color: var(--accent); color: var(--accent); background: var(--accent-dim); }
 .tiers .tc { font: 11px/1 var(--mono); }
 .tiers .tc.t-supported { color: var(--p-nv); }

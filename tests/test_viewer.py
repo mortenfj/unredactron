@@ -414,3 +414,9 @@ def test_candidate_trust_tiers():
     assert _evidence({"fits": True}) == "Fits (width only)"            # rows from before tiers
     assert _evidence({"fits": True, "tier": "bogus"}) == "Fits (width only)"
     assert _evidence({"fits": False, "tier": "near_miss"}) == "Does not fit"
+
+
+def test_candidate_pixel_fields_known():
+    """Pixel evidence fields are shown in their own column, not as raw extra scores."""
+    from viewer.data import CAND_KNOWN_KEYS
+    assert {"loglik_ratio", "best_offset_px", "posterior"} <= CAND_KNOWN_KEYS

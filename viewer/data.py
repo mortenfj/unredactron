@@ -393,7 +393,7 @@ def bar_crop_png(con, sha: str, page_no: int, idx: int, scale: int) -> bytes | N
 # Candidate text is shown ONLY for bars whose purpose is non_victim_likely. Every query below
 # joins the purpose source and requires that class in SQL, and each row is checked again here.
 CAND_KNOWN_KEYS = {"text", "err", "source", "person", "prior", "fits", "context_person", "evidence",
-                   "tier", "n_docs", "person_on_page"}
+                   "tier", "n_docs", "person_on_page", "loglik_ratio", "best_offset_px", "posterior", "score"}
 TOP_SHOWN_MAX_FIT = 20  # list page: the top candidate is shown only when this few fit
 EVIDENCE_LABEL = {"fits": "Fits (width only)", "width_only": "Fits (width only)", "plausible": "Plausible",
                   "supported": "Supported", "corroborated": "Corroborated"}
@@ -481,6 +481,8 @@ def bar_candidates(con, sha: str, page_no: int, idx: int) -> dict | None:
         "n_fit_context": r["n_fit_context"] if "n_fit_context" in keys else None,
         "method": r["method"] if "method" in keys else None,
         "n_fit_by_tier": _json_obj(r["n_fit_by_tier"]) if "n_fit_by_tier" in keys else {},
+        "fit_quality": r["fit_quality"] if "fit_quality" in keys else None,
+        "pixel_status": r["pixel_status"] if "pixel_status" in keys else None,
         "candidates": out_c, "extra_scores": extra,
     }
 

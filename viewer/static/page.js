@@ -137,6 +137,12 @@ function candShow(i) {
 }
 
 let candShowAll = false;
+
+function llrCell(v) {
+  if (v === null || v === undefined || Number.isNaN(v)) return el('td', { class: 'llr', title: 'pixels not scored' }, '-');
+  const cls = v > 0 ? 'llr pos' : (v < -3 ? 'llr neg' : 'llr');
+  return el('td', { class: cls, title: 'pixel log-likelihood ratio (nats)' }, (v > 0 ? '+' : '') + fmt(v, 1));
+}
 let candLast = null;
 function rerenderCandidates() {
   if (!candLast) return;
@@ -154,7 +160,10 @@ function renderCandidates(sec, ov) {
       'These fit the width; width alone cannot identify the text. Trust levels: ',
       el('span', { class: 'evl t-supported' }, 'Supported'), ' seen in the corpus and its person is named on the line or page; ',
       el('span', { class: 'evl t-plausible' }, 'Plausible'), ' one of the two; ',
-      el('span', { class: 'evl t-width_only' }, 'Fits (width only)'), ' neither. All of these remain hypotheses.'));
+      el('span', { class: 'evl t-width_only' }, 'Fits (width only)'), ' neither. ',
+      'Pixels: log-likelihood ratio of the page pixels at the gap edges under this text vs. a typical one ',
+      '(only when the visible line is fitted exact or good; above 0 needed for Supported, below -3 caps at Plausible). ',
+      'All of these remain hypotheses.'));
   candLast = [sec, ov, box];
   const bt = d.n_fit_by_tier || {};
   const src = Object.entries(d.n_fit_by_source || {}).map(([k, v]) => `${k} ${v}`).join(', ') || '-';
@@ -165,6 +174,7 @@ function renderCandidates(sec, ov) {
     'gap status': d.gap_status, 'pool size': d.pool_size,
     'ambiguity (fit)': d.n_fit, 'fit per source': src,
     'context persons': d.context_persons, 'fits of a context person': d.n_fit_context,
+    'line fit / pixels': `${d.fit_quality || '-'} / ${d.pixel_status || 'not scored'}`,
     'fits per trust level': Object.keys(bt).length
       ? `supported ${bt.supported || 0} · plausible ${bt.plausible || 0} · width only ${bt.width_only || 0}` : '-',
   }));
@@ -204,12 +214,13 @@ function renderCandidates(sec, ov) {
   // list
   const extra = d.extra_scores || [];
   const t = el('table', { class: 'list cl' });
-  t.append(el('tr', {}, ...['#', 'text', 'trust', 'err px', 'ctx', 'page', 'docs', ...extra, 'fits', 'prior', 'source']
+  t.append(el('tr', {}, ...['#', 'text', 'trust', 'pixels', 'err px', 'ctx', 'page', 'docs', ...extra, 'fits', 'prior', 'source']
     .map(h => el('th', {}, h))));
   list.forEach((c, k) => {
     const tr = el('tr', { class: c.fits ? '' : 'nofit' },
       el('td', {}, c.rank), el('td', { class: 'cand' }, c.text),
       el('td', {}, el('span', { class: 'evl t-' + (c.evidence_tier || 'width_only') + (c.fits ? '' : ' no') }, c.evidence_label)),
+      llrCell(c.loglik_ratio),
       el('td', {}, fmt(c.err, 2)),
       el('td', { title: 'belongs to a person named on this line (or the gate role)' }, c.context_person ? '●' : ''),
       el('td', { title: 'its person is named in the visible text of this page' }, c.person_on_page ? '●' : ''),

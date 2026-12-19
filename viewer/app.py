@@ -25,7 +25,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
-from . import data, how, overlay, sections
+from . import data, enhance, how, overlay, sections
 
 HOST = "127.0.0.1"  # default bind
 TAILNET = ipaddress.ip_network((0x64400000, 10))  # CGNAT 100.64/10, used by Tailscale
@@ -410,6 +410,12 @@ def render_page(con, sha: str, page_no: int) -> str | None:
  <label class="tog"><input type="checkbox" id="t-bars" checked><span>bars</span><kbd>b</kbd></label>
  <label class="tog"><input type="checkbox" id="t-words"><span>text-layer words</span><kbd>w</kbd></label>
  <label class="tog"><input type="checkbox" id="t-cand" checked><span>candidate on page</span><kbd>o</kbd></label>
+ <span class="enhctl"><label class="tog"><input type="checkbox" id="t-enh"><span>enhance edges</span><kbd>e</kbd></label>
+  <select id="enh-method" aria-label="enhancement method" title="unmix: divide out the bar's rim; residual: false colour, darker (red) / lighter (blue) than the bar model; gamma: lift shadows">
+   <option value="unmix">unmix</option><option value="residual">residual</option><option value="gamma">gamma</option></select>
+  <input type="range" id="enh-k" min="0" max="1" step="0.1" value="0.6" list="enhticks" aria-label="enhancement strength">
+  <datalist id="enhticks">{''.join(f'<option value="{z / 10:.1f}"></option>' for z in range(11))}</datalist>
+  <output id="enh-kval">0.6</output></span>
  {legend}
 </div>
 <div class="viewer"><div class="stage" id="stage"><div id="pagewrap"
@@ -424,6 +430,7 @@ def render_page(con, sha: str, page_no: int) -> str | None:
   <dt><kbd>b</kbd> <kbd>w</kbd></dt><dd>toggle bars / words</dd>
   <dt><kbd>,</kbd> <kbd>.</kbd></dt><dd>previous / next candidate overlay</dd>
   <dt><kbd>o</kbd></dt><dd>candidate drawn on the page</dd>
+  <dt><kbd>e</kbd></dt><dd>enhance the selected cleared bar's edges (pixels only, nothing drawn in)</dd>
   <dt><kbd>esc</kbd></dt><dd>clear selection</dd></dl></div></aside></div>"""
     return layout(f"{doc['filename']} p{page_no + 1}", body,
                   "<script src='/static/page.js'></script>", cls="pageview")
@@ -436,6 +443,7 @@ ROUTES = [
     ("how", re.compile(r"^/how$")),
     ("candidates", re.compile(r"^/candidates$")),
     ("overlay", re.compile(rf"^/overlay/({SHA_RE})/(\d+)/(\d+)/(\d+)\.png$")),
+    ("enhance", re.compile(rf"^/enhance/({SHA_RE})/(\d+)/(\d+)\.png$")),
     ("page", re.compile(rf"^/page/({SHA_RE})/(\d+)$")),
     ("img", re.compile(rf"^/img/({SHA_RE})/(\d+)$")),
     ("api_page", re.compile(rf"^/api/page/({SHA_RE})/(\d+)$")),
@@ -511,6 +519,23 @@ class Handler(BaseHTTPRequestHandler):
     def r_candidates(self, query):
         with self._con() as con:
             self._send(200, render_candidates(con).encode())
+
+    def r_enhance(self, sha, page, idx, query):
+        """Edge enhancement of one cleared bar's window (viewer.enhance); same gate as /overlay."""
+        method = query.get("method", ["auto"])[0]
+        try:
+            k = query.get("k", [None])[0]
+            k = None if k is None else max(0.0, min(1.0, float(k)))
+        except ValueError:
+            k = None
+        with self._con() as con:
+            rec = data.bar_record(con, sha, int(page), int(idx))
+            if rec is None:
+                return self._err(404, "no such bar")
+            if rec[1] not in data.CANDIDATE_OK:   # restricted AND unclassified
+                return self._err(403, "restricted by purpose gate")
+            res = enhance.enhance_png(con, sha, int(page), int(idx), method, k)
+        return self._send(200, res[0], "image/png") if res else self._err(404, "no enhancement")
 
     def r_overlay(self, sha, page, idx, rank, query):
         try:

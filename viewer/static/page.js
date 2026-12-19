@@ -144,6 +144,26 @@ function candShow(i) {
 
 let candShowAll = false;
 
+// edge enhancement of the selected cleared bar (server PNG of the bar's window; viewer/enhance.py)
+const ENH_MX = 14, ENH_MY = 8;
+const tenh = document.getElementById('t-enh'), enhM = document.getElementById('enh-method');
+const enhK = document.getElementById('enh-k'), enhKv = document.getElementById('enh-kval');
+let enhTimer = null;
+function pageEnh() {
+  const old = svg.querySelector('.pageenh');
+  if (old) old.remove();
+  if (!tenh || !tenh.checked || selIdx === null) return;
+  const b = bars.find(x => x.idx === selIdx);
+  if (!b || b.restricted || b.purpose !== 'non_victim_likely') return;
+  const x0 = Math.max(0, b.x - ENH_MX), y0 = Math.max(0, b.y - ENH_MY);
+  const x1 = Math.min(W, b.x + b.w + ENH_MX), y1 = Math.min(H, b.y + b.h + ENH_MY);
+  const im = sv('image', { class: 'pageenh', x: x0, y: y0, width: x1 - x0, height: y1 - y0, preserveAspectRatio: 'none',
+    href: `/enhance/${SHA}/${PAGE}/${b.idx}.png?method=${enhM.value}&k=${(+enhK.value).toFixed(1)}` });
+  im.addEventListener('click', () => openBar(b.idx));
+  const pc = svg.querySelector('.pagecand');
+  if (pc) svg.insertBefore(im, pc); else svg.append(im);
+}
+
 // the selected candidate drawn into its bar on the page image (server PNG of the crop box)
 function pageCand(c) {
   const old = svg.querySelector('.pagecand');
@@ -332,6 +352,7 @@ function reveal(node) {
 async function openBar(idx) {
   if (idx !== selIdx) { const o = svg.querySelector('.pagecand'); if (o) o.remove(); }
   selIdx = idx;
+  pageEnh();
   for (const n of svg.querySelectorAll('.sel')) n.classList.remove('sel');
   const node = nodeFor(idx);
   if (node) { node.classList.add('sel'); svg.append(node); reveal(node); }
@@ -355,6 +376,7 @@ function clearSel() {
   selIdx = null;
   cand = null;
   pageCand(null);
+  pageEnh();
   for (const n of svg.querySelectorAll('.sel')) n.classList.remove('sel');
   history.replaceState(null, '', location.pathname);
   panel.replaceChildren(EMPTY.cloneNode(true));
@@ -387,6 +409,24 @@ if (zin) zin.addEventListener('input', () => setZoom(+zin.value));
 const tb = document.getElementById('t-bars'), tw = document.getElementById('t-words');
 const sync = () => { svg.classList.toggle('nobars', !tb.checked); svg.classList.toggle('nowords', !tw.checked); };
 tb.addEventListener('change', sync); tw.addEventListener('change', sync); sync();
+if (tenh) {
+  tenh.checked = localStorage.getItem('viewer.enh') === '1';
+  enhM.value = localStorage.getItem('viewer.enh.method') || 'unmix';
+  enhK.value = localStorage.getItem('viewer.enh.k') || '0.6';
+  enhKv.textContent = (+enhK.value).toFixed(1);
+  const save = () => {
+    localStorage.setItem('viewer.enh', tenh.checked ? '1' : '0');
+    localStorage.setItem('viewer.enh.method', enhM.value);
+    localStorage.setItem('viewer.enh.k', enhK.value);
+  };
+  tenh.addEventListener('change', () => { save(); pageEnh(); });
+  enhM.addEventListener('change', () => { save(); pageEnh(); });
+  enhK.addEventListener('input', () => {
+    enhKv.textContent = (+enhK.value).toFixed(1);
+    clearTimeout(enhTimer);
+    enhTimer = setTimeout(() => { save(); pageEnh(); }, 80);
+  });
+}
 const tcand = document.getElementById('t-cand');
 if (tcand) {
   tcand.checked = localStorage.getItem('viewer.pagecand') !== '0';
@@ -412,6 +452,7 @@ document.addEventListener('keydown', ev => {
   else if (k === '.') candStep(1);
   else if (k === 'b') { tb.checked = !tb.checked; sync(); }
   else if (k === 'w') { tw.checked = !tw.checked; sync(); }
+  else if (k === 'e' && tenh) { tenh.checked = !tenh.checked; tenh.dispatchEvent(new Event('change')); }
   else if (k === 'o' && tcand) { tcand.checked = !tcand.checked; tcand.dispatchEvent(new Event('change')); }
   else if (k === 'Escape' && selIdx !== null) clearSel();
   else return;

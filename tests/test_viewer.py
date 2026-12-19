@@ -373,6 +373,15 @@ def test_candidates_never_served_for_restricted_bars(cand_server):
             assert code == 200 and im.mode == "RGBA" and im.getpixel((0, 0))[3] == 0
         else:
             assert code == 403 and not _leaks(png), i
+    for i in range(len(CAND_PURPOSES)):        # edge enhancement: same gate
+        for m in ("unmix", "residual", "gamma"):
+            code, png = get(srv, f"/enhance/{SHA}/0/{i}.png?method={m}&k=0.6", AUTH)
+            if i == NV:
+                assert code == 200 and png[:8] == b"\x89PNG\r\n\x1a\n", m
+            else:
+                assert code == 403 and not _leaks(png), (i, m)
+    assert get(srv, f"/enhance/{SHA}/0/{NV}.png?method=bogus", AUTH)[0] == 404
+    assert get(srv, f"/enhance/{SHA}/0/{NV}.png")[0] == 403                          # login still required
     assert get(srv, f"/overlay/{SHA}/0/{NV}/99.png", AUTH)[0] == 404
     assert get(srv, f"/overlay/{SHA}/0/{NV}/1.png")[0] == 403                       # login still required
     assert get(srv, f"/overlay/{SHA}/0/{NV}/1.png", {**AUTH, "Host": "attacker.example"})[0] == 403

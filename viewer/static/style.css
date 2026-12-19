@@ -571,3 +571,8 @@ a.morelink:hover { text-decoration: underline; }
 .zoomctl .lbl { font: 10.5px/1 var(--mono); text-transform: uppercase; letter-spacing: .12em; color: var(--ink-2); }
 .zoomctl input[type=range] { width: 180px; accent-color: var(--accent); }
 .zoomctl output { font: 12px/1 var(--mono); min-width: 3ch; color: var(--ink); }
+.enhctl { display: inline-flex; align-items: center; gap: 6px; }
+.enhctl select { font: 12px/1 var(--mono); background: var(--bg-2, transparent); color: var(--ink); border: 1px solid var(--rule-2); }
+.enhctl input[type=range] { width: 110px; accent-color: var(--accent); }
+.enhctl output { font: 12px/1 var(--mono); min-width: 3ch; }
+#overlay .pageenh { image-rendering: pixelated; cursor: pointer; }

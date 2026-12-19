@@ -87,8 +87,9 @@ def flags(text: str, slot: str, cand: dict) -> set[str]:
         if a not in docs and loc in loc_doms and dom not in loc_doms[loc]:
             out.add("domain_mismatch")
     elif slot == "name":
-        toks = t.lower().split()
-        if P.REPEAT_RE.search(t.lower().replace(" ", "")) or any(a == b for a, b in zip(toks, toks[1:])):
+        # a doubled run inside one token ("JohnsonJohnson"), or doubled tokens / token runs; runs across
+        # token boundaries are normal in names ("Fernando Fernandez")
+        if any(P.REPEAT_RE.search(w) for w in t.lower().split()) or P._doubled_token(t):
             out.add("garbled")
     return out
 

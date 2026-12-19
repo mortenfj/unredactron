@@ -101,9 +101,11 @@ def _lev_le(a: str, b: str, k: int) -> bool:
 
 
 def _doubled_token(name: str) -> bool:
-    """'David Mitchell Mitchell': OCR or header parsing doubled a token."""
-    toks = name.lower().split()
-    return any(a == b for a, b in zip(toks, toks[1:]))
+    """'David Mitchell Mitchell' / 'Ann Lee Ann Lee': OCR or header parsing doubled a token or a run of
+    tokens (any run of 1-3 tokens immediately repeated)."""
+    toks = name.lower().replace(",", " ").split()
+    return any(toks[i:i + n] == toks[i + n:i + 2 * n]
+               for n in (1, 2, 3) for i in range(len(toks) - 2 * n + 1))
 
 
 def drop_ocr_noise(att: pd.DataFrame, ratio: float = 20.0, k: int = 2) -> pd.DataFrame:

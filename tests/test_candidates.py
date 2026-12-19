@@ -280,3 +280,13 @@ def test_caps_line_and_nodot_initial():
     r = P.name_rows(v)
     assert "Harold Q Example" in set(r.variant)
     assert not bool(r.attested[r.variant == "Harold Q Example"].iloc[0])
+
+
+def test_doubled_token_runs_and_name_garble_rule():
+    from candidates import audit as A
+    from candidates import pool as P
+    assert P._doubled_token("Harold Quimby Quimby") and P._doubled_token("Ann Lee Ann Lee")
+    assert not P._doubled_token("Harold Hartley Quimby")
+    assert "garbled" in A.flags("Ann Lee Ann Lee", "name", {"n_docs": 2})
+    assert "garbled" in A.flags("Quimbyquimby", "name", {"n_docs": 2})
+    assert "garbled" not in A.flags("Rolando Rolandez Pell", "name", {"n_docs": 2})   # shared prefix, two names

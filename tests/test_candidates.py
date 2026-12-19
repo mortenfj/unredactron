@@ -97,3 +97,82 @@ def test_pool_keeps_owners_and_doc_counts():
     i, j = pl.words.index("Dana Vale"), pl.words.index("dvale@mail.test")
     assert pl.person[i] == "" and pl.owners[i] == "dana-vale|dana-vale-2" and pl.n_docs[i] == 12
     assert pl.owners[j] == "dana-vale" and pl.n_docs[j] == 0
+
+
+def test_flank_shape_filter():
+    from candidates.flank import shape_ok
+    assert shape_ok("email", "<dana.vale@mail.test>") == "dana.vale@mail.test"
+    assert shape_ok("email_local", "dana.vale@mail.test") == "dana.vale"
+    assert shape_ok("email", "/td></tr><tr><td") is None
+    assert shape_ok("phone", "(555) 010-4477") == "(555) 010-4477"
+    assert shape_ok("phone", "</u></change>") is None
+    assert shape_ok("name", "Dana Vale") == "Dana Vale"
+    assert shape_ok("name", "L.L.P.") is None and shape_ok("name", "320 East 82nd Street") is None
+    assert shape_ok("address", "12 Harbor Street") == "12 Harbor Street"
+
+
+# ---------------------------------------------------------------------------- width tables
+SYNTH_WORDS = ["Oswin Pell", "o.pell", "opell@example.org", "Tavi Quorne", "AVAWAY", "To:", "Yvette",
+               "office", "fifty", "x", "W.", "llama-77@sample.net", "Quill, Brann", "(Ferro)", "ÆØÅ dæk",
+               "naïve", "Ťomáš Ľuboš", "שלום", "a b", "\u201cQuote\u201d", "LT.Vy", "Py"]
+
+
+def test_width_table_matches_dictionary_exactly(tmp_path):
+    from bench.widths import Dictionary
+    from candidates import widths as W
+    from render.autofit import spec_for
+
+    enc = W.Encoding(SYNTH_WORDS, cache=tmp_path)
+    joins = [("", "", None), (" ", "", None), (" ", " ", "x"), ("", "", "@"), ("<", ">", ","), (" ", "", "."),
+             ("", " ", "T"), ("(", ")", None)]
+    for font, size in [("times", 16.0), ("times", 13.333), ("times_bold", 17.5), ("arial", 14.667),
+                       ("calibri", 14.667), ("calibri", 20.0), ("courier", 13.0)]:
+        spec = spec_for(font, size)
+        ref = Dictionary(SYNTH_WORDS, spec)
+        fast = W.fast_dictionary(SYNTH_WORDS, spec, enc)
+        assert np.array_equal(ref.iso, fast.iso), (font, size)
+        for j in joins:
+            assert np.array_equal(ref.gap_widths(*j), fast.gap_widths(*j)), (font, size, j)
+
+
+def test_width_cache_roundtrip(tmp_path):
+    from candidates import widths as W
+    from render.autofit import spec_for
+
+    spec = spec_for("calibri", 15.0)
+    a = W.Encoding(SYNTH_WORDS, cache=tmp_path)
+    va = W.validity(a, spec)
+    assert list(tmp_path.glob("*-valid.npy")) and list(tmp_path.glob("*-pid.npy"))
+    b = W.Encoding(SYNTH_WORDS, cache=tmp_path)          # loaded from disk
+    assert b.pairs == a.pairs and np.array_equal(b.pid, a.pid) and np.array_equal(b.off, a.off)
+    assert np.array_equal(W.validity(b, spec), va)
+    assert not va[SYNTH_WORDS.index("שלום")]            # right-to-left: laid out in full instead
+    c = W.Encoding(SYNTH_WORDS + ["Zed"], cache=tmp_path)  # other content -> other key
+    assert c.key != a.key
+
+
+def test_pool_cache_roundtrip(tmp_path, monkeypatch):
+    lex = tmp_path / "lex"
+    lex.mkdir()
+    pd.DataFrame({"person_key": ["oswin pell", "tavi quorne"], "confidence": ["high", "medium"],
+                  "ocr_suspect_of": [None, None], "victim_context": [False, False],
+                  "emails": [["opell@example.org"], []]}).to_parquet(lex / "persons.parquet")
+    pd.DataFrame({"person_key": ["oswin pell", "oswin pell", "tavi quorne", "tavi quorne"],
+                  "variant": ["Oswin Pell", "Pell", "Tavi Quorne", "Pell"],
+                  "kind": ["full", "last", "full", "last"], "attested": [True, True, True, False],
+                  "generated": [False, False, False, True], "n_total": [5, 3, 2, 0],
+                  "n_text_docs": [4, 2, 1, 0]}).to_parquet(lex / "variants.parquet")
+    monkeypatch.setattr(P, "POOL_CACHE", tmp_path / "cache")
+    P.pool.cache_clear()
+    try:
+        a = P.pool("name", lex)
+        assert len(list((tmp_path / "cache").glob("name-*.parquet"))) == 1
+        P.pool.cache_clear()
+        b = P.pool("name", lex)
+    finally:
+        P.pool.cache_clear()
+    ref = P.build_pool("name", lex)
+    for pl in (a, b):
+        assert pl.words == ref.words
+        for f in ("source", "person", "prior", "n_docs", "owners"):
+            assert getattr(pl, f).tolist() == getattr(ref, f).tolist(), f

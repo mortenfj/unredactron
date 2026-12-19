@@ -3,6 +3,7 @@
     uv run python -m candidates.generate                 # all cleared bars -> table bar_candidates
     uv run python -m candidates.generate --limit 20 -v
     uv run python -m candidates.generate --stats         # summary of the table
+    uv run python -m candidates.generate --limit 20 --dry-run --out-jsonl rows.jsonl   # no DB writes
 
 Only bars whose purpose is `non_victim_likely` are read (the query filters on it and every row is
 checked again). Per bar:
@@ -34,9 +35,10 @@ import numpy as np
 
 from bench.run import default_blanks
 from bench.widths import Dictionary
-from render.autofit import DB, load_db_page, spec_for
+from render.autofit import DB, load_db_page
 
 from . import pool as P
+from . import widths as W
 from .slots import ATTEMPTED, slot_type
 
 METHOD = "cand-v5"
@@ -72,15 +74,10 @@ CREATE TABLE IF NOT EXISTS bar_candidates (
 );
 """
 
-_dicts: dict = {}
-
-
 def dictionary(slot: str, font: str, size: float) -> tuple[P.Pool, Dictionary]:
-    key = (slot, font, round(size, 3))
-    if key not in _dicts:
-        pl = P.pool(slot)
-        _dicts[key] = (pl, Dictionary(pl.words, spec_for(font, size)))
-    return _dicts[key]
+    """(pool, widths) for a slot at the fitted font and size: size-independent pair tables cached
+    on disk (candidates.widths), bit-identical to bench.widths.Dictionary, bounded in memory."""
+    return W.dictionary(slot, font, size)
 
 
 def cleared_bars(con: sqlite3.Connection, doc: str | None = None) -> list[dict]:
@@ -178,11 +175,17 @@ def candidates_for(bar: dict, page, slot: str) -> dict:
 
 
 def run(db: Path = DB, doc: str | None = None, limit: int | None = None, verbose: bool = False,
-        shard: tuple[int, int] = (0, 1)) -> dict:
-    con = sqlite3.connect(str(db), timeout=120)
-    con.executescript(SCHEMA)
-    have = {r[1] for r in con.execute("PRAGMA table_info(bar_candidates)")}
-    for col in ("left_px", "right_px", "context_persons", "n_fit_context", "n_fit_by_tier"):
+        shard: tuple[int, int] = (0, 1), dry_run: bool = False, out_jsonl: Path | None = None) -> dict:
+    """dry_run: open the database read-only and write nothing to it (rows go to out_jsonl if given)."""
+    if dry_run:
+        con = sqlite3.connect(f"file:{db}?mode=ro", uri=True, timeout=120)
+        have = set()
+    else:
+        con = sqlite3.connect(str(db), timeout=120)
+        con.executescript(SCHEMA)
+        have = {r[1] for r in con.execute("PRAGMA table_info(bar_candidates)")}
+    jf = open(out_jsonl, "w") if out_jsonl else None
+    for col in ([] if dry_run else ("left_px", "right_px", "context_persons", "n_fit_context", "n_fit_by_tier")):
         if col not in have:
             try:
                 con.execute(f"ALTER TABLE bar_candidates ADD COLUMN {col} {'TEXT' if col.endswith('by_tier') else 'INTEGER' if col.startswith(('context', 'n_')) else 'REAL'}")
@@ -222,15 +225,20 @@ def run(db: Path = DB, doc: str | None = None, limit: int | None = None, verbose
                 "context_persons", "n_fit_context", "n_fit_by_tier", "candidates", "method", "updated_at"]
         vals = {**{c: None for c in cols}, **row, "doc_sha256": bar["doc_sha256"], "page_no": bar["page_no"],
                 "idx": bar["idx"], "method": METHOD, "updated_at": time.time()}
-        with con:
-            con.execute(f"INSERT OR REPLACE INTO bar_candidates ({','.join(cols)}) VALUES ({','.join('?' * len(cols))})",
-                        [vals[c] for c in cols])
+        if jf:
+            jf.write(json.dumps({c: vals[c] for c in cols if c != "updated_at"}) + "\n")
+        if not dry_run:
+            with con:
+                con.execute(f"INSERT OR REPLACE INTO bar_candidates ({','.join(cols)}) VALUES ({','.join('?' * len(cols))})",
+                            [vals[c] for c in cols])
         if verbose and row["status"] == "ok":
             print(f"  {k + 1}/{len(bars)} {slot:12s} gap {row['gap_px']:.2f}±{row['sigma_px']:.2f} "
                   f"{row['font']} {row['size_px']:g}px n_fit={row['n_fit']}", file=sys.stderr)
         if (k + 1) % 50 == 0:
             print(f"  {k + 1}/{len(bars)} bars, {time.time() - t0:.0f}s", flush=True)
     con.close()
+    if jf:
+        jf.close()
     out = {"bars": len(bars), "secs": round(time.time() - t0, 1),
            "by_slot_status": {f"{a}/{b}": n for (a, b), n in sorted(counts.items())}}
     print(json.dumps(out, indent=1))
@@ -268,12 +276,15 @@ def main(argv=None) -> None:
     ap.add_argument("--stats", action="store_true")
     ap.add_argument("-v", "--verbose", action="store_true")
     ap.add_argument("--shard", default="0/1", help="i/n: process the i-th of n page shards")
+    ap.add_argument("--dry-run", action="store_true", help="read-only: write nothing to the database")
+    ap.add_argument("--out-jsonl", help="also write each row as JSON to this file")
     a = ap.parse_args(argv)
     if a.stats:
         stats(Path(a.db))
     else:
         i, n = (int(x) for x in a.shard.split("/"))
-        run(Path(a.db), a.doc, a.limit, a.verbose, (i, n))
+        run(Path(a.db), a.doc, a.limit, a.verbose, (i, n), a.dry_run,
+            Path(a.out_jsonl) if a.out_jsonl else None)
 
 
 if __name__ == "__main__":

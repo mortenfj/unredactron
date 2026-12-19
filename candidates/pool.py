@@ -123,8 +123,51 @@ def drop_ocr_noise(att: pd.DataFrame, ratio: float = 20.0, k: int = 2) -> pd.Dat
     return att[~att.variant.str.lower().isin(bad)]
 
 
+POOL_CACHE = ROOT / "data" / "candidates" / "pool_cache"
+
+
+def _pool_inputs(slot: str, lex: Path) -> list[Path]:
+    if slot in ("phone", "address"):
+        return [ROOT / "data" / "candidates" / ("phones.parquet" if slot == "phone" else "addresses.parquet")]
+    return [lex / "persons.parquet", lex / "variants.parquet"]
+
+
+def _pool_key(slot: str, lex: Path) -> str:
+    """Cache key: the input files' size and mtime, plus this module's source (pool rules)."""
+    import hashlib
+    h = hashlib.sha1(Path(__file__).read_bytes())
+    for f in _pool_inputs(slot, lex):
+        st = f.stat()
+        h.update(f"{f.resolve()}|{st.st_size}|{st.st_mtime_ns}".encode())
+    return h.hexdigest()[:16]
+
+
 @lru_cache(maxsize=None)
 def pool(slot: str, lex: Path = LEX) -> Pool:
+    """Pool for a slot, cached as parquet under data/candidates/pool_cache/ (rebuilt when the
+    lexicon files or this module change)."""
+    try:
+        path = POOL_CACHE / f"{slot}-{_pool_key(slot, lex)}.parquet"
+    except OSError:
+        return build_pool(slot, lex)
+    if path.exists():
+        try:
+            d = pd.read_parquet(path)
+            return Pool(d.word.tolist(), d.source.to_numpy(object), d.person.to_numpy(object),
+                        d.prior.to_numpy(float), d.n_docs.to_numpy(int), d.owners.to_numpy(object))
+        except Exception:  # noqa: BLE001  (unreadable cache: rebuild)
+            pass
+    pl = build_pool(slot, lex)
+    import os
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+    pd.DataFrame({"word": pl.words, "source": pl.source, "person": pl.person, "prior": pl.prior,
+                  "n_docs": pl.n_docs, "owners": pl.owners}).to_parquet(tmp, index=False)
+    os.replace(tmp, path)
+    return pl
+
+
+def build_pool(slot: str, lex: Path = LEX) -> Pool:
     v = _with_prior(_variants(lex))
     if slot == "name":
         return _dedupe(v[v.kind.isin(NAME_KINDS)])

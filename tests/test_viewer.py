@@ -199,3 +199,33 @@ def test_env_overrides():
     assert (cfg.bind, cfg.port, cfg.require_login, cfg.allowed_hosts) == ("0.0.0.0", 9000, False, ("a", "b"))
     with pytest.raises(SystemExit):
         apply_env(cfg, {"VIEWER_REQUIRE_LOGIN": "off-ish"})
+
+
+def test_aggregate_counts(tmp_path):
+    db = tmp_path / "a.db"
+    _make_db(db, ["victim_likely", "non_victim_likely", "uncertain"])
+    con = data.connect_ro(db)
+    d = data.dashboard(con, tmp_path / "none.csv")
+    assert d["purpose_line"]["non_victim_likely"] == {"on_line": 1, "standalone": 0}
+    assert d["docs_with_bars"] == 1
+    hist = {h["label"]: h["pages"] for h in d["bars_per_page"]}
+    assert hist["2-3"] == 1 and sum(hist.values()) == d["pages"]
+    doc = data.documents(con)[0]
+    assert (doc["n_bars"], doc["n_open"], doc["n_restricted"]) == (3, 1, 2)
+    assert data.doc_page_counts(con, SHA) == [{"page_no": 0, "n_bars": 3, "n_restricted": 2}]
+    con.close()
+
+
+def test_pages_render_without_restricted_details(server):
+    srv, _ = server
+    code, body = get(srv, f"/page/{SHA}/0", AUTH)
+    assert code == 200 and b"Lorem" not in body
+    code, body = get(srv, "/", AUTH)
+    assert code == 200 and b"withheld" in body
+
+
+def test_staff_privacy_is_restricted():
+    # owner decision 2026-12-18: staff_privacy bars are skipped like uncertain
+    assert data.is_restricted("staff_privacy")
+    assert data.is_restricted("victim_likely") and data.is_restricted("uncertain")
+    assert not data.is_restricted("non_victim_likely")

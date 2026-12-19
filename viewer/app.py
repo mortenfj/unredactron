@@ -104,52 +104,163 @@ def esc(v) -> str:
     return html.escape("" if v is None else str(v))
 
 
-def layout(title: str, body: str, scripts: str = "") -> str:
+def num(v) -> str:
+    return f"{v:,}" if isinstance(v, int) else esc(v)
+
+
+# Display order and CSS slug per purpose class. Colours live in style.css.
+PURPOSE_ORDER = [data.NON_VICTIM_LIKELY, data.STAFF_PRIVACY, data.VICTIM_LIKELY, data.UNCERTAIN,
+                 data.UNCLASSIFIED]
+PURPOSE_SLUG = {data.NON_VICTIM_LIKELY: "nv", data.STAFF_PRIVACY: "sp", data.VICTIM_LIKELY: "vl",
+                data.UNCERTAIN: "un", data.UNCLASSIFIED: "uc"}
+
+
+def layout(title: str, body: str, scripts: str = "", active: str = "", cls: str = "") -> str:
+    def link(href, label, key):
+        on = " aria-current='page' class='on'" if key == active else ""
+        return f"<a href='{href}'{on}>{label}</a>"
     return f"""<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8">
 <meta name="robots" content="noindex,nofollow">
-<title>{esc(title)} - unredactron viewer</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark">
+<title>{esc(title)} - unredactron</title>
 <link rel="stylesheet" href="/static/style.css"></head>
-<body><nav><a href="/">Dashboard</a> <a href="/docs">Documents</a>
-<span class="tag">private viewer</span></nav>
+<body class="{cls}"><header class="top">
+<a class="mark" href="/" aria-label="unredactron"><span>un</span><i></i><span>tron</span></a>
+<nav>{link('/', 'Overview', 'dashboard')}{link('/docs', 'Documents', 'docs')}</nav>
+<span class="stamp">private &middot; purpose-gated</span></header>
 <main>{body}</main>{scripts}</body></html>"""
 
 
-def kv_table(d: dict) -> str:
-    rows = "".join(f"<tr><th>{esc(k)}</th><td>{esc(v)}</td></tr>" for k, v in d.items())
-    return f"<table class='kv'>{rows or '<tr><td>none</td></tr>'}</table>"
+def head(title: str, meta: str = "") -> str:
+    return f"<div class='head'><h1>{title}</h1><div class='meta'>{meta}</div></div>"
+
+
+def sec(n: int, title: str, body: str, cls: str = "", note: str = "") -> str:
+    note = f"<span class='note'>{note}</span>" if note else ""
+    return (f"<section class='sec {cls}'><h2><b>{n:02d}</b>{esc(title)}{note}</h2>"
+            f"{body}</section>")
+
+
+def pct(n: int, total: int) -> float:
+    return 100.0 * n / total if total else 0.0
 
 
 def render_dashboard(con, cfg: Config) -> str:
     d = data.dashboard(con, cfg.manifest)
-    corpus = {"documents": d["documents"], "pages": d["pages"], "bars": d["bars"],
-              "bars on a text line": d["bars_on_line"], "bars standalone": d["bars_standalone"]}
-    body = (
-        "<h1>Dashboard</h1><div class='grid'>"
-        f"<section><h2>Ingested corpus</h2>{kv_table(corpus)}</section>"
-        f"<section><h2>Bars by purpose class</h2>{kv_table(d['purpose'])}"
-        "<p class='muted'>victim_likely and uncertain bars are shown as grey boxes only.</p>"
-        "</section>"
-        f"<section><h2>Fetch manifest status</h2>{kv_table(d['manifest'])}</section>"
-        "<section><h2>Not available yet</h2><ul>"
-        "<li>Recovered / attempted counts (Phase 3-4)</li>"
-        "<li>Benchmark metrics over time (0.4)</li><li>Background jobs</li></ul>"
-        f"<p class='muted'>DB tables: {esc(', '.join(d['tables']))}</p></section></div>")
-    return layout("Dashboard", body)
+    total = d["bars"]
+    hist = d["bars_per_page"]
+    pages_with = d["pages"] - (hist[0]["pages"] if hist and hist[0]["label"] == "0" else 0)
+    purposes = [p for p in PURPOSE_ORDER if d["purpose"].get(p)] + \
+        [p for p in d["purpose"] if p not in PURPOSE_ORDER]
+    n_open = sum(v for p, v in d["purpose"].items() if p not in data.RESTRICTED)
+    stats = [
+        ("documents", d["documents"], f"{num(d['docs_with_bars'])} with bars"),
+        ("pages", d["pages"], f"{num(pages_with)} with bars"),
+        ("bars", total, f"{total / d['pages']:.2f} per page" if d["pages"] else ""),
+        ("on a text line", d["bars_on_line"], f"{pct(d['bars_on_line'], total):.1f}%"),
+        ("standalone", d["bars_standalone"], f"{pct(d['bars_standalone'], total):.1f}%"),
+        ("inspectable", n_open, f"{pct(n_open, total):.1f}% pass the gate"),
+    ]
+    strip = "<dl class='strip'>" + "".join(
+        f"<div class='{'hi' if k == 'inspectable' else ''}'><dt>{esc(k)}</dt>"
+        f"<dd>{num(v)}</dd><small>{esc(sub)}</small></div>" for k, v, sub in stats) + "</dl>"
+
+    # purpose: stacked bar + table
+    segs, rows, x = [], [], 0.0
+    for p in purposes:
+        n, slug = d["purpose"][p], PURPOSE_SLUG.get(p, "un")
+        restricted = p in data.RESTRICTED
+        w = pct(n, total)
+        segs.append(f"<rect class='p-{slug}' x='{x:.3f}%' y='0' width='{w:.3f}%' height='100%'>"
+                    f"<title>{esc(p)}: {n:,} ({w:.1f}%)</title></rect>")
+        x += w
+        pl = d["purpose_line"].get(p, {})
+        gate = ("<span class='gate w'>withheld</span>" if restricted
+                else "<span class='gate o'>open</span>")
+        rows.append(
+            f"<tr><td><i class='sw p-{slug}'></i>{esc(p)}</td><td>{gate}</td>"
+            f"<td class='n'>{num(n)}</td><td class='n'>{pct(n, total):.1f}%</td>"
+            f"<td class='n dim'>{num(pl.get('on_line', 0))}</td>"
+            f"<td class='n dim'>{num(pl.get('standalone', 0))}</td></tr>")
+    restricted_names = " and ".join(sorted(data.RESTRICTED))
+    purpose_html = (
+        "<svg class='stack' width='100%' height='22' role='img' "
+        f"aria-label='bars by purpose class'>{''.join(segs)}</svg>"
+        f"<div class='stackcap'><span>&#9664; open <b>{n_open:,}</b> &middot; "
+        f"{pct(n_open, total):.1f}%</span><span>withheld <b>{total - n_open:,}</b> &middot; "
+        f"{pct(total - n_open, total):.1f}% &#9654;</span></div>"
+        "<table class='data'><thead><tr><th>class</th><th>gate</th><th class='n'>bars</th>"
+        "<th class='n'>share</th><th class='n'>on line</th><th class='n'>standalone</th></tr>"
+        f"</thead><tbody>{''.join(rows) or '<tr><td colspan=6>no bars</td></tr>'}</tbody></table>"
+        f"<p class='fine'>{esc(restricted_names)} bars are withheld: the viewer shows their "
+        "location and size as a grey box, nothing else.</p>")
+
+    # bars per page histogram
+    hmax = max((h["pages"] for h in hist), default=0) or 1
+    hist_html = "<div class='hist'>" + "".join(
+        f"<div class='hr'><span class='hl'>{esc(h['label'])}</span>"
+        f"<svg class='ht' width='100%' height='12'><rect class='{'zero' if h['label'] == '0' else 'hb'}' "
+        f"width='{max(pct(h['pages'], hmax), 0.4):.2f}%' height='12'/></svg>"
+        f"<span class='hn'>{num(h['pages'])}</span></div>" for h in hist) + "</div>" \
+        "<p class='fine'>bars on the page &rarr; number of pages</p>"
+
+    man = d["manifest"]
+    mtotal = sum(man.values())
+    man_html = ("<table class='data'><tbody>" + "".join(
+        f"<tr><td><span class='status s-{'ok' if k == 'ok' else 'warn'}'>{esc(k)}</span></td>"
+        f"<td class='n'>{num(v)}</td><td class='n dim'>{pct(v, mtotal):.1f}%</td></tr>"
+        for k, v in man.items()) + "</tbody></table>") if man else \
+        "<p class='fine'>manifest not found</p>"
+    pending = ("<ul class='pending'><li>Recovered / attempted counts<span>Phase 3-4</span></li>"
+               "<li>Benchmark metrics over time<span>0.4</span></li>"
+               "<li>Background jobs<span>&mdash;</span></li></ul>")
+    tables = "<div class='chips'>" + "".join(
+        f"<code>{esc(t)}</code>" for t in d["tables"]) + "</div>"
+
+    body = (head("Corpus overview", f"{num(total)} bars measured in {num(d['documents'])} "
+                 "released PDFs")
+            + strip
+            + "<div class='cols'><div>"
+            + sec(1, "Bars by purpose class", purpose_html)
+            + sec(2, "Bars per page", hist_html)
+            + "</div><div>"
+            + sec(3, "Fetch manifest", man_html, note=f"{num(mtotal)} rows")
+            + sec(4, "Not available yet", pending)
+            + sec(5, "Database tables", tables)
+            + "</div></div>")
+    return layout("Overview", body, active="dashboard")
 
 
 def render_docs(con) -> str:
     rows = []
-    for d in data.documents(con):
+    docs = data.documents(con)
+    for d in docs:
+        nb, no = d["n_bars"] or 0, d["n_open"]
+        folder = (d["path"] or "").rsplit("/", 1)[0]
+        split = (f"<svg class='split' width='100%' height='6'><title>{no:,} open / "
+                 f"{d['n_restricted']:,} withheld</title><rect class='wh' width='100%' height='6'/>"
+                 f"<rect class='op' width='{pct(no, nb):.1f}%' height='6'/></svg>") if nb else ""
         rows.append(
             f"<tr><td><a href='/page/{esc(d['sha256'])}/0'>{esc(d['filename'])}</a></td>"
-            f"<td class='muted'>{esc(d['path'])}</td><td>{esc(d['n_pages'])}</td>"
-            f"<td>{esc(d['n_bars'])}</td><td>{esc(d['n_on_line'])}</td></tr>")
-    body = ("<h1>Documents</h1><input id='filter' placeholder='filter...'>"
-            "<table class='list' id='doclist'><thead><tr><th>file</th><th>path</th><th>pages</th>"
-            "<th>bars</th><th>on line</th></tr></thead><tbody>"
-            + "".join(rows) + "</tbody></table>")
-    return layout("Documents", body, "<script src='/static/docs.js'></script>")
+            f"<td class='dim path'>{esc(folder)}</td>"
+            f"<td class='n'>{num(d['n_pages'])}</td><td class='n'>{num(nb)}</td>"
+            f"<td class='n'>{num(no) if no else '<span class=dim>0</span>'}</td>"
+            f"<td class='sp'>{split}</td>"
+            f"<td class='n dim'>{num(d['n_on_line'])}</td></tr>")
+    body = (head("Documents", f"<span id='count'>{len(docs):,}</span> of {len(docs):,} documents")
+            + "<div class='filterbar'><label><span>filter</span>"
+            "<input id='filter' placeholder='filename or folder' autocomplete='off' "
+            "spellcheck='false'></label><kbd>/</kbd>"
+            "<label class='chk'><input type='checkbox' id='only-open'> only with open bars</label>"
+            "</div>"
+            "<table class='data list' id='doclist'><thead><tr>"
+            "<th data-k='s'>file</th><th data-k='s'>folder</th><th data-k='n' class='n'>pages</th>"
+            "<th data-k='n' class='n'>bars</th><th data-k='n' class='n'>open</th>"
+            "<th class='sp'>open / withheld</th><th data-k='n' class='n'>on line</th>"
+            "</tr></thead><tbody>" + "".join(rows) + "</tbody></table>")
+    return layout("Documents", body, "<script src='/static/docs.js'></script>", active="docs")
 
 
 def render_page(con, sha: str, page_no: int) -> str | None:
@@ -157,27 +268,57 @@ def render_page(con, sha: str, page_no: int) -> str | None:
     if not doc or not meta:
         return None
     n = doc["n_pages"] or 1
-    prev_l = f"<a href='/page/{sha}/{page_no - 1}'>&larr; prev</a>" if page_no > 0 else ""
-    next_l = f"<a href='/page/{sha}/{page_no + 1}'>next &rarr;</a>" if page_no + 1 < n else ""
+    prev_h = f"/page/{sha}/{page_no - 1}" if page_no > 0 else ""
+    next_h = f"/page/{sha}/{page_no + 1}" if page_no + 1 < n else ""
+    prev_l = (f"<a class='step' id='prev' href='{prev_h}' title='previous page (&larr;)'>&larr;</a>"
+              if prev_h else "<span class='step off'>&larr;</span>")
+    next_l = (f"<a class='step' id='next' href='{next_h}' title='next page (&rarr;)'>&rarr;</a>"
+              if next_h else "<span class='step off'>&rarr;</span>")
+    cells = []
+    for pc in data.doc_page_counts(con, sha):
+        pn, nb, nr = pc["page_no"], pc["n_bars"], pc["n_restricted"]
+        on = " on" if pn == page_no else ""
+        cells.append(
+            f"<a class='pc{on}' href='/page/{sha}/{pn}' title='page {pn + 1}: {nb} bars, "
+            f"{nb - nr} open'><b>{pn + 1:02d}</b><span>{nb if nb else '&middot;'}</span></a>")
+    hatch = ("<defs><pattern id='withheld' patternUnits='userSpaceOnUse' width='6' height='6' "
+             "patternTransform='rotate(45)'><rect width='6' height='6' fill='#9b9893'/>"
+             "<rect width='2' height='6' fill='#7d7a75'/></pattern></defs>")
+    legend = ("<span class='legend'>"
+              "<span><i class='lg p-nv'></i>non_victim_likely</span>"
+              "<span><i class='lg p-sp'></i>staff_privacy</span>"
+              "<span><i class='lg p-uc'></i>unclassified</span>"
+              "<span><i class='lg wh'></i>withheld</span>"
+              "<span><i class='lg dash'></i>standalone</span></span>")
     body = f"""
-<div class="pagehead"><h1>{esc(doc['filename'])} <small>page {page_no + 1}/{n}</small></h1>
-{prev_l} {next_l}
-<span class="muted">{meta['img_w']}x{meta['img_h']} px, {esc(meta['colorspace'])}</span></div>
-<div class="toolbar">
- zoom <button data-zoom="1">1x</button><button data-zoom="2">2x</button>
- <button data-zoom="3">3x</button><button data-zoom="4">4x</button>
- <label><input type="checkbox" id="t-bars" checked> bars</label>
- <label><input type="checkbox" id="t-words"> text-layer words</label>
- <span class="legend"><i class="l-line"></i>on line <i class="l-stand"></i>standalone
- <i class="l-grey"></i>restricted (victim_likely / uncertain)</span>
+<div class="pagehead">
+ <div class="crumbs"><a href="/docs">Documents</a><span>/</span>{esc(doc['path'])}
+  <span class="meta">{meta['img_w']}&times;{meta['img_h']} px &middot; {esc(meta['colorspace'])}
+   &middot; <span title="{sha}">{sha[:12]}</span></span></div>
+ <div class="titlerow"><h1>{esc(doc['filename'])}</h1>
+  <span class="pg">page <b>{page_no + 1}</b> / {n}</span>
+  <nav class="pager">{prev_l}<div class="cells">{''.join(cells)}</div>{next_l}</nav></div>
 </div>
-<div class="viewer"><div id="pagewrap"
+<div class="toolbar">
+ <span class="seg-ctl" role="group" aria-label="zoom"><span class="lbl">zoom</span>
+  <button data-zoom="1">1&times;</button><button data-zoom="2">2&times;</button><button
+  data-zoom="3">3&times;</button><button data-zoom="4">4&times;</button></span>
+ <label class="tog"><input type="checkbox" id="t-bars" checked><span>bars</span><kbd>b</kbd></label>
+ <label class="tog"><input type="checkbox" id="t-words"><span>text-layer words</span><kbd>w</kbd></label>
+ {legend}
+</div>
+<div class="viewer"><div class="stage" id="stage"><div id="pagewrap"
   data-sha="{sha}" data-page="{page_no}" data-w="{meta['img_w']}" data-h="{meta['img_h']}">
   <img id="pageimg" src="/img/{sha}/{page_no}" alt="page image" draggable="false">
-  <svg id="overlay" xmlns="http://www.w3.org/2000/svg"></svg></div>
- <aside id="panel"><p class="muted">Click a bar to open its panel.</p></aside></div>"""
+  <svg id="overlay" xmlns="http://www.w3.org/2000/svg">{hatch}</svg></div></div>
+ <aside id="panel"><div class="empty"><p>Select a bar on the page to inspect it.</p>
+  <dl class="keys"><dt><kbd>[</kbd> <kbd>]</kbd></dt><dd>previous / next bar</dd>
+  <dt><kbd>&larr;</kbd> <kbd>&rarr;</kbd></dt><dd>previous / next page</dd>
+  <dt><kbd>1</kbd>&ndash;<kbd>4</kbd></dt><dd>zoom</dd>
+  <dt><kbd>b</kbd> <kbd>w</kbd></dt><dd>toggle bars / words</dd>
+  <dt><kbd>esc</kbd></dt><dd>clear selection</dd></dl></div></aside></div>"""
     return layout(f"{doc['filename']} p{page_no + 1}", body,
-                  "<script src='/static/page.js'></script>")
+                  "<script src='/static/page.js'></script>", cls="pageview")
 
 
 # ------------------------------------------------------------------ handler

@@ -23,9 +23,9 @@ NON_VICTIM_LIKELY = "non_victim_likely"
 STAFF_PRIVACY = "staff_privacy"
 UNCLASSIFIED = "unclassified"
 KNOWN_PURPOSES = {VICTIM_LIKELY, UNCERTAIN, NON_VICTIM_LIKELY, STAFF_PRIVACY}
-RESTRICTED = {VICTIM_LIKELY, UNCERTAIN}
+RESTRICTED = {VICTIM_LIKELY, UNCERTAIN, STAFF_PRIVACY}  # staff_privacy: skipped like uncertain (owner, 2026-12-18)
 # Candidate-type sections are shown only for these classes.
-CANDIDATE_OK = {NON_VICTIM_LIKELY, STAFF_PRIVACY}
+CANDIDATE_OK = {NON_VICTIM_LIKELY}
 
 CROP_MX, CROP_MY = 40, 14  # context margin around a bar crop (image px)
 
@@ -100,9 +100,52 @@ def dashboard(con, manifest: str | Path) -> dict:
         "bars_on_line": one("SELECT COUNT(*) FROM bars WHERE line_id IS NOT NULL"),
         "bars_standalone": one("SELECT COUNT(*) FROM bars WHERE line_id IS NULL"),
         "purpose": dict(purposes.most_common()),
+        "purpose_line": purpose_line_counts(con),
+        "bars_per_page": bars_per_page_hist(con),
+        "docs_with_bars": one("SELECT COUNT(DISTINCT doc_sha256) FROM bars"),
         "manifest": manifest_counts(manifest),
         "tables": sorted(_tables(con)),
     }
+
+
+def purpose_line_counts(con) -> dict:
+    """{purpose: {"on_line": n, "standalone": n}} (counts only)."""
+    pexpr, _, join = purpose_sql(con)
+    out: dict[str, dict[str, int]] = {}
+    for r in con.execute(f"SELECT {pexpr} AS p, b.line_id IS NOT NULL AS ol, COUNT(*) "
+                         f"FROM bars b {join} GROUP BY p, ol"):
+        d = out.setdefault(normalize_purpose(r[0]), {"on_line": 0, "standalone": 0})
+        d["on_line" if r[1] else "standalone"] += r[2]
+    return out
+
+
+PAGE_BUCKETS = [(0, 0, "0"), (1, 1, "1"), (2, 3, "2-3"), (4, 7, "4-7"), (8, 15, "8-15"),
+                (16, 31, "16-31"), (32, None, "32+")]
+
+
+def bars_per_page_hist(con) -> list[dict]:
+    """Pages bucketed by how many bars they carry: [{"label", "pages"}]."""
+    per = Counter(r[0] for r in con.execute(
+        "SELECT COUNT(*) FROM bars GROUP BY doc_sha256, page_no"))
+    per[0] = con.execute("SELECT COUNT(*) FROM pages").fetchone()[0] - sum(per.values())
+    out = []
+    for lo, hi, label in PAGE_BUCKETS:
+        out.append({"label": label, "pages": sum(c for n, c in per.items()
+                                                 if n >= lo and (hi is None or n <= hi))})
+    return out
+
+
+def _restricted_by_doc(con, sha: str | None = None) -> Counter:
+    """Count of restricted bars per document (or per page of one document)."""
+    pexpr, _, join = purpose_sql(con)
+    key = "b.page_no" if sha else "b.doc_sha256"
+    where = "WHERE b.doc_sha256=?" if sha else ""
+    out = Counter()
+    for r in con.execute(f"SELECT {key}, {pexpr} AS p, COUNT(*) FROM bars b {join} {where} "
+                         f"GROUP BY {key}, p", (sha,) if sha else ()):
+        if normalize_purpose(r[1]) in RESTRICTED:
+            out[r[0]] += r[2]
+    return out
 
 
 def documents(con) -> list[dict]:
@@ -111,7 +154,24 @@ def documents(con) -> list[dict]:
                   (SELECT COUNT(*) FROM bars b WHERE b.doc_sha256=d.sha256
                        AND b.line_id IS NOT NULL) AS n_on_line
            FROM documents d ORDER BY d.filename, d.path"""
-    return [dict(r) for r in con.execute(q)]
+    restricted = _restricted_by_doc(con)
+    out = []
+    for r in con.execute(q):
+        d = dict(r)
+        d["n_restricted"] = restricted.get(d["sha256"], 0)
+        d["n_open"] = d["n_bars"] - d["n_restricted"]
+        out.append(d)
+    return out
+
+
+def doc_page_counts(con, sha: str) -> list[dict]:
+    """Per page of one document: bar count and how many of them are restricted."""
+    restricted = _restricted_by_doc(con, sha)
+    q = """SELECT p.page_no, (SELECT COUNT(*) FROM bars b WHERE b.doc_sha256=p.doc_sha256
+                                 AND b.page_no=p.page_no) AS n_bars
+           FROM pages p WHERE p.doc_sha256=? ORDER BY p.page_no"""
+    return [{"page_no": r[0], "n_bars": r[1], "n_restricted": restricted.get(r[0], 0)}
+            for r in con.execute(q, (sha,))]
 
 
 def document(con, sha: str) -> dict | None:

@@ -1,0 +1,10 @@
+# Build context for viewer/Dockerfile: viewer code and the public manifest only.
+# The DB is mounted read-only at run time; secrets never enter the image.
+*
+!viewer/
+!corpus/manifest.csv
+viewer/local.toml
+viewer/.env
+viewer/compose.yaml
+viewer/Dockerfile
+**/__pycache__

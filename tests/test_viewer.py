@@ -115,6 +115,28 @@ def test_dev_insecure_local_skips_login(server):
     assert get(srv, "/", {"Host": "attacker.example"})[0] == 403  # host check still on
 
 
+def test_require_login_off(server):
+    srv, cfg = server
+    cfg.require_login = False
+    assert get(srv, "/")[0] == 200
+    assert get(srv, "/", {"Host": f"{vapp.TAILNET[0x10203]}:8765"})[0] == 200   # literal tailnet IP
+    assert get(srv, "/", {"Host": "attacker.example"})[0] == 403   # host check still on
+    assert get(srv, "/", {"Host": "203.0.113.5:8765"})[0] == 403   # non-tailnet IP
+    assert get(srv, "/", {"Host": "viewer.lan"})[0] == 403
+    cfg.allowed_hosts = ("viewer.lan",)
+    assert get(srv, "/", {"Host": "viewer.lan"})[0] == 200
+    _, body = get(srv, f"/api/page/{SHA}/0")                       # grey boxes still enforced
+    assert json.loads(body)["bars"][0]["restricted"] is True
+
+
+def test_config_login_flag(tmp_path):
+    f = tmp_path / "c.toml"
+    f.write_text('[server]\nbind = "0.0.0.0"\n[access]\nrequire_login = false\nallowed_hosts = ["Viewer.LAN"]\n')
+    cfg = vapp.load_config(f)
+    assert cfg.bind == "0.0.0.0" and cfg.require_login is False and cfg.allowed_hosts == ("viewer.lan",)
+    assert vapp.load_config(tmp_path / "missing.toml").require_login is True
+
+
 def test_grey_box_rule(server):
     srv, _ = server
     _, body = get(srv, f"/api/page/{SHA}/0", AUTH)
@@ -167,3 +189,13 @@ def test_bar_purpose_table(tmp_path):
     assert data.page_bars(con, SHA, 0)[0]["restricted"] is True
     assert data.bar_crop_png(con, SHA, 0, 0, 4) is None
     con.close()
+
+
+def test_env_overrides():
+    from viewer.__main__ import apply_env
+    cfg = vapp.Config()
+    apply_env(cfg, {"VIEWER_BIND": "0.0.0.0", "VIEWER_PORT": "9000", "VIEWER_REQUIRE_LOGIN": "false",
+                    "VIEWER_ALLOWED_HOSTS": "a, B"})
+    assert (cfg.bind, cfg.port, cfg.require_login, cfg.allowed_hosts) == ("0.0.0.0", 9000, False, ("a", "b"))
+    with pytest.raises(SystemExit):
+        apply_env(cfg, {"VIEWER_REQUIRE_LOGIN": "off-ish"})

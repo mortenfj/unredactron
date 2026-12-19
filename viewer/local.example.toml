@@ -2,17 +2,26 @@
 #   cp viewer/local.example.toml viewer/local.toml
 
 [server]
-# The app always binds 127.0.0.1; only the port is configurable.
+# Binds 127.0.0.1 unless `bind` is set. The container sets bind = "0.0.0.0" itself
+# (VIEWER_BIND) and publishes the port on one host IP only (see viewer/compose.yaml).
 port = 8765
 db = "data/unredactron.db"
 manifest = "corpus/manifest.csv"
 
 [access]
+# true (default): every request needs an allowlisted Tailscale-User-Login header, which
+# only `tailscale serve` adds (viewer/serve.sh). false: no login check; use only when
+# the port is reachable from trusted machines alone (tailnet ACLs). Host check stays on.
+require_login = true
+
 # Tailscale logins (the Tailscale-User-Login header that `tailscale serve` adds).
 # Anyone not listed gets 403. Placeholder only:
 allowed_logins = ["you@example.com"]
 
-# Host headers accepted besides 127.0.0.1/localhost (blocks DNS rebinding).
+# Host headers accepted besides 127.0.0.1/localhost and literal tailnet IPs
+# (CGNAT 100.64/10), which cannot be DNS-rebound. Blocks DNS rebinding.
 # The default accepts any *.ts.net name; you may narrow it to your machine's
 # name, e.g. ["<machine>.<tailnet>.ts.net"].
 allowed_host_suffixes = [".ts.net"]
+# Extra exact host names to accept (e.g. a MagicDNS short name):
+# allowed_hosts = ["<machine>"]

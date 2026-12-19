@@ -1,13 +1,20 @@
-"""HTTP app (stdlib http.server). Binds 127.0.0.1 only; tailnet access via `tailscale serve`.
+"""HTTP app (stdlib http.server).
 
-Every request must carry a `Tailscale-User-Login` header that is on the
-allowlist in viewer/local.toml, and a Host header that is local or a tailnet
-name (blocks DNS-rebinding). `--dev-insecure-local` skips the login check for
-local testing only.
+Binds 127.0.0.1 by default. `[server].bind` changes that (the container sets
+0.0.0.0 and the host publishes the port on the tailnet IP only).
+
+Every request needs a Host header that is local, a tailnet name, a literal
+tailnet IP (CGNAT 100.64/10) or listed in `[access].allowed_hosts`; this blocks
+DNS rebinding. With `[access].require_login = true` (the default) it must also
+carry a `Tailscale-User-Login` header on the allowlist, which only
+`tailscale serve` can vouch for. Set `require_login = false` only when the port
+is reachable from trusted machines alone (e.g. tailnet ACLs). `--dev-insecure-local`
+skips the login check for local testing.
 """
 from __future__ import annotations
 
 import html
+import ipaddress
 import json
 import re
 import sys
@@ -20,7 +27,8 @@ from urllib.parse import parse_qs, urlsplit
 
 from . import data, sections
 
-HOST = "127.0.0.1"  # never 0.0.0.0
+HOST = "127.0.0.1"  # default bind
+TAILNET = ipaddress.ip_network((0x64400000, 10))  # CGNAT 100.64/10, used by Tailscale
 ROOT = Path(__file__).resolve().parents[1]
 STATIC = Path(__file__).resolve().parent / "static"
 LOGIN_HEADER = "Tailscale-User-Login"
@@ -30,10 +38,13 @@ SHA_RE = r"[0-9a-f]{64}"
 @dataclass
 class Config:
     port: int = 8765
+    bind: str = HOST
     db: Path = ROOT / "data" / "unredactron.db"
     manifest: Path = ROOT / "corpus" / "manifest.csv"
     allowed_logins: set[str] = field(default_factory=set)
     allowed_host_suffixes: tuple[str, ...] = (".ts.net",)
+    allowed_hosts: tuple[str, ...] = ()
+    require_login: bool = True
     dev_insecure_local: bool = False
 
 
@@ -44,6 +55,7 @@ def load_config(path: str | Path | None) -> Config:
             t = tomllib.load(f)
         srv, acc = t.get("server", {}), t.get("access", {})
         cfg.port = int(srv.get("port", cfg.port))
+        cfg.bind = str(srv.get("bind", cfg.bind))
         if srv.get("db"):
             cfg.db = (ROOT / srv["db"]).resolve()
         if srv.get("manifest"):
@@ -51,6 +63,8 @@ def load_config(path: str | Path | None) -> Config:
         cfg.allowed_logins = {s.strip().lower() for s in acc.get("allowed_logins", []) if s.strip()}
         if acc.get("allowed_host_suffixes"):
             cfg.allowed_host_suffixes = tuple(s.lower() for s in acc["allowed_host_suffixes"])
+        cfg.allowed_hosts = tuple(s.strip().lower() for s in acc.get("allowed_hosts", []) if s.strip())
+        cfg.require_login = bool(acc.get("require_login", True))
     return cfg
 
 
@@ -60,8 +74,13 @@ def host_ok(cfg: Config, host: str | None) -> bool:
         return False
     h = host.strip().lower()
     name = h.rsplit(":", 1)[0] if h.count(":") == 1 else h
-    if name in ("127.0.0.1", "localhost"):
+    if name in ("127.0.0.1", "localhost") or name in cfg.allowed_hosts:
         return True
+    try:
+        if ipaddress.ip_address(name) in TAILNET:
+            return True  # a literal IP cannot be DNS-rebound
+    except ValueError:
+        pass
     return any(name.endswith(sfx) for sfx in cfg.allowed_host_suffixes)
 
 
@@ -70,6 +89,8 @@ def authorize(cfg: Config, headers) -> tuple[bool, str]:
         return False, "host not allowed"
     if cfg.dev_insecure_local:
         return True, "dev-insecure-local"
+    if not cfg.require_login:
+        return True, "login check off"
     login = (headers.get(LOGIN_HEADER) or "").strip().lower()
     if not login:
         return False, "missing login header"
@@ -281,6 +302,6 @@ class Handler(BaseHTTPRequestHandler):
 
 def make_server(cfg: Config, port: int | None = None) -> ThreadingHTTPServer:
     handler = type("BoundHandler", (Handler,), {"cfg": cfg})
-    srv = ThreadingHTTPServer((HOST, cfg.port if port is None else port), handler)
+    srv = ThreadingHTTPServer((cfg.bind, cfg.port if port is None else port), handler)
     srv.daemon_threads = True
     return srv

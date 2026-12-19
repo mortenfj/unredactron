@@ -66,10 +66,14 @@ else
   echo $! >"$PIDF"
   for _ in $(seq 1 50); do
     code="$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$PORT/" || true)"
-    [ "$code" = "403" ] && break   # 403 without the login header = up and guarded
+    { [ "$code" = "403" ] || [ "$code" = "200" ]; } && break   # 403 = login guard on; 200 = require_login=false
     sleep 0.2
   done
-  [ "${code:-}" = "403" ] || die "app did not come up guarded on 127.0.0.1:$PORT (got '${code:-none}'); see $LOG"
+  case "${code:-}" in
+    403) ;;
+    200) echo "note: login check is off (require_login = false); tailnet ACLs are the only gate" ;;
+    *) die "app did not come up on 127.0.0.1:$PORT (got '${code:-none}'); see $LOG" ;;
+  esac
 fi
 
 tailscale serve --bg --https="$HTTPS_PORT" "http://127.0.0.1:$PORT" >/dev/null

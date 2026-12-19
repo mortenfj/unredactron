@@ -1,0 +1,37 @@
+# Private viewer as a container.
+#
+#   docker compose -f viewer/compose.yaml up -d --build
+#   docker compose -f viewer/compose.yaml logs -f
+#   docker compose -f viewer/compose.yaml stop
+#
+# Put the host IP to publish on in viewer/.env (gitignored), e.g. your tailnet IP:
+#   VIEWER_HOST_IP=100.x.y.z
+#   VIEWER_HOST_PORT=8765
+# Without it the port is published on 127.0.0.1 only. Never publish on 0.0.0.0, and
+# never use `tailscale funnel`.
+#
+# VIEWER_REQUIRE_LOGIN=false relies on tailnet ACLs to limit who can reach the port.
+# To turn the login check on, set it to true and VIEWER_ALLOWED_LOGINS, and put
+# `tailscale serve` in front (only it adds the Tailscale-User-Login header).
+name: unredactron-viewer
+services:
+  viewer:
+    build:
+      context: ..
+      dockerfile: viewer/Dockerfile
+    image: unredactron-viewer:local
+    container_name: unredactron_viewer
+    restart: unless-stopped
+    ports:
+      - "${VIEWER_HOST_IP:-127.0.0.1}:${VIEWER_HOST_PORT:-8765}:8765"
+    environment:
+      VIEWER_REQUIRE_LOGIN: "${VIEWER_REQUIRE_LOGIN:-false}"
+      VIEWER_ALLOWED_LOGINS: "${VIEWER_ALLOWED_LOGINS:-}"
+      VIEWER_ALLOWED_HOSTS: "${VIEWER_ALLOWED_HOSTS:-}"
+    volumes:
+      - ../data/unredactron.db:/app/data/unredactron.db:ro
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]

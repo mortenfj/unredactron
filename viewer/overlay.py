@@ -38,6 +38,13 @@ FONT_FILES = {
     "century": _REPO_FONTS / "CENTURY.TTF",
     "cambria_bold": _REPO_FONTS / "cambriab.ttf",
 }
+# Microsoft fonts from fonts/ms (gitignored), registered only when present, as in render.autofit.
+_MS = ROOT / "fonts" / "ms"
+for _k, _f in {"tnr_bold": "timesbd.ttf", "arial_bold_ms": "arialbd.ttf", "calibri_bold": "calibrib.ttf",
+               "segoe": "segoeui.ttf", "segoe_bold": "segoeuib.ttf", "tahoma": "tahoma.ttf",
+               "tahoma_bold": "tahomabd.ttf"}.items():
+    if (_MS / _f).exists():
+        FONT_FILES[_k] = _MS / _f
 GAP_MATCH_PX = 0.05
 WIDTH_SCALE = 8
 TEXT_RGBA = (214, 40, 90, 200)     # candidate glyphs

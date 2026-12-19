@@ -387,3 +387,116 @@ def bar_crop_png(con, sha: str, page_no: int, idx: int, scale: int) -> bytes | N
     buf = io.BytesIO()
     im.save(buf, "PNG")
     return buf.getvalue()
+
+
+# ---------------------------------------------------------------- candidates (Phase 3)
+# Candidate text is shown ONLY for bars whose purpose is non_victim_likely. Every query below
+# joins the purpose source and requires that class in SQL, and each row is checked again here.
+CAND_KNOWN_KEYS = {"text", "err", "source", "person", "prior", "fits", "context_person", "evidence"}
+TOP_SHOWN_MAX_FIT = 20  # list page: the top candidate is shown only when this few fit
+EVIDENCE_LABEL = {"fits": "Fits (width only)", "supported": "Supported", "corroborated": "Corroborated"}
+
+
+def _cleared_sql(con) -> tuple[str, str] | None:
+    """(join clause, where clause) restricting bars `b` to non_victim_likely, or None when the
+    DB has no purpose source (then nothing is cleared and no candidate is shown)."""
+    pexpr, _, join = purpose_sql(con)
+    if pexpr == "NULL":
+        return None
+    if pexpr.startswith("bp."):
+        join = join.replace("LEFT JOIN", "JOIN")
+    return join, f"{pexpr} = '{NON_VICTIM_LIKELY}'"
+
+
+def _has_candidates(con) -> bool:
+    return "bar_candidates" in _tables(con)
+
+
+def _evidence(c: dict) -> str:
+    if not c.get("fits"):
+        return "Does not fit"
+    return EVIDENCE_LABEL.get(str(c.get("evidence") or "fits").lower(), EVIDENCE_LABEL["fits"])
+
+
+def bar_candidates(con, sha: str, page_no: int, idx: int) -> dict | None:
+    """The candidate row of one cleared bar, or None (restricted, unclassified or no row)."""
+    if not _has_candidates(con):
+        return None
+    cl = _cleared_sql(con)
+    if cl is None:
+        return None
+    join, where = cl
+    pexpr, _, _ = purpose_sql(con)
+    r = con.execute(f"SELECT c.*, {pexpr} AS _purpose FROM bar_candidates c "
+                    f"JOIN bars b ON b.doc_sha256=c.doc_sha256 AND b.page_no=c.page_no AND b.idx=c.idx "
+                    f"{join} WHERE {where} AND c.doc_sha256=? AND c.page_no=? AND c.idx=?",
+                    (sha, page_no, idx)).fetchone()
+    if r is None or normalize_purpose(r["_purpose"]) not in CANDIDATE_OK:
+        return None
+    try:
+        cands = json.loads(r["candidates"] or "[]")
+    except ValueError:
+        cands = []
+    try:
+        by_src = json.loads(r["n_fit_by_source"] or "{}")
+    except ValueError:
+        by_src = {}
+    keys = r.keys()
+    extra: list[str] = []
+    out_c = []
+    for i, c in enumerate(cands):
+        if not isinstance(c, dict):
+            continue
+        for k, v in c.items():
+            if k not in CAND_KNOWN_KEYS and k not in extra and (v is None or isinstance(v, (int, float, str))):
+                extra.append(k)
+        out_c.append({**c, "rank": i + 1, "evidence_label": _evidence(c)})
+    return {
+        "slot": r["slot"], "status": r["status"], "font": r["font"], "size_px": r["size_px"],
+        "gap_px": r["gap_px"], "sigma_px": r["sigma_px"], "tol_px": r["tol_px"],
+        "gap_status": r["gap_status"], "prefix": r["prefix"] or "", "suffix": r["suffix"] or "",
+        "right_char": r["right_char"], "pool_size": r["pool_size"], "n_fit": r["n_fit"],
+        "n_fit_by_source": by_src,
+        "context_persons": r["context_persons"] if "context_persons" in keys else None,
+        "n_fit_context": r["n_fit_context"] if "n_fit_context" in keys else None,
+        "method": r["method"] if "method" in keys else None,
+        "candidates": out_c, "extra_scores": extra,
+    }
+
+
+def candidate_bars(con) -> list[dict]:
+    """Cleared bars with a candidate row, lowest ambiguity first (list page)."""
+    if not _has_candidates(con):
+        return []
+    cl = _cleared_sql(con)
+    if cl is None:
+        return []
+    join, where = cl
+    pexpr, _, _ = purpose_sql(con)
+    q = (f"SELECT c.doc_sha256, c.page_no, c.idx, c.slot, c.status, c.gap_px, c.sigma_px, c.n_fit, "
+         f"c.n_fit_context, c.context_persons, c.candidates, d.filename, {pexpr} AS _purpose "
+         f"FROM bar_candidates c JOIN bars b ON b.doc_sha256=c.doc_sha256 AND b.page_no=c.page_no "
+         f"AND b.idx=c.idx {join} LEFT JOIN documents d ON d.sha256=c.doc_sha256 WHERE {where}")
+    out = []
+    for r in con.execute(q):
+        if normalize_purpose(r["_purpose"]) not in CANDIDATE_OK:
+            continue
+        top = None
+        if r["status"] == "ok" and r["n_fit"] and r["n_fit"] <= TOP_SHOWN_MAX_FIT:
+            try:
+                first = (json.loads(r["candidates"] or "[]") or [None])[0]
+            except ValueError:
+                first = None
+            if isinstance(first, dict) and first.get("fits"):
+                top = first.get("text")
+        out.append({"sha": r["doc_sha256"], "page_no": r["page_no"], "idx": r["idx"],
+                    "filename": r["filename"], "slot": r["slot"], "status": r["status"],
+                    "gap_px": r["gap_px"], "sigma_px": r["sigma_px"], "n_fit": r["n_fit"],
+                    "n_fit_context": r["n_fit_context"], "context_persons": r["context_persons"],
+                    "top": top})
+    order = {"ok": 0, "no_gap": 1, "skipped": 2}
+    # 1 fit first, then 2, 3, ...; bars where nothing fits come after; unscored rows last
+    out.sort(key=lambda d: (order.get(d["status"], 3), d["n_fit"] == 0,
+                            d["n_fit"] if d["n_fit"] is not None else 1 << 30,
+                            d["filename"] or "", d["page_no"], d["idx"]))
+    return out

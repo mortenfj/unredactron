@@ -31,14 +31,25 @@ def _not_yet(con, sha, page_no, idx):
     return None
 
 
+def _candidates(con, sha, page_no, idx):
+    # data.bar_candidates applies the purpose gate in SQL (non_victim_likely only)
+    return data.bar_candidates(con, sha, page_no, idx)
+
+
+def _overlay(con, sha, page_no, idx):
+    from . import overlay
+    return overlay.overlay_info(con, sha, page_no, idx, data.bar_candidates(con, sha, page_no, idx))
+
+
 SECTIONS: list[Section] = [
     Section("purpose", "Purpose label and reasons", "Phase 2.5 purpose gate", False, _not_yet),
     Section("gap", "Gap measurement (renderer-calibrated)", "render/ (Phase 1-2)", False, _not_yet),
     Section("comparison", "Release comparison", "compare/ (0.3)", True, _not_yet),
     Section("context", "Timeline and people around the document date", "context/ (0.5)", False,
             _not_yet),
-    Section("candidates", "Candidates and evidence scores", "lexicon/ + Phase 3-4", True, _not_yet),
-    Section("overlay", "Rendered candidate overlay", "render/ (Phase 1)", True, _not_yet),
+    Section("candidates", "Candidates and evidence", "candidates/ (Phase 3), evidence/ (Phase 4)", True,
+            _candidates),
+    Section("overlay", "Candidate overlay", "viewer (Pillow) at the fitted font and size", True, _overlay),
 ]
 
 
@@ -50,7 +61,7 @@ def bar_sections(con, sha: str, page_no: int, idx: int, purpose: str) -> list[di
         if s.candidate and purpose not in data.CANDIDATE_OK:
             item["status"] = "withheld"
             item["note"] = (f"Withheld: purpose is '{purpose}'. Candidate sections need "
-                            "non_victim_likely or staff_privacy.")
+                            "non_victim_likely.")
         else:
             try:
                 val = s.provider(con, sha, page_no, idx) if s.provider else None

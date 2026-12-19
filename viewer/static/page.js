@@ -114,6 +114,99 @@ function renderSection(sec) {
   return box;
 }
 
+// ---- candidates (Phase 3): hypotheses that fit the width; never results
+let cand = null;  // {d, list, i, img, cap, rows, info}
+
+function candStep(dir) {
+  if (!cand || !cand.list.length) return;
+  candShow((cand.i + dir + cand.list.length) % cand.list.length);
+}
+
+function candShow(i) {
+  cand.i = i;
+  const c = cand.list[i], info = cand.info;
+  cand.rows.forEach((r, k) => r.classList.toggle('on', k === i));
+  if (cand.img) {
+    cand.img.src = `/overlay/${SHA}/${PAGE}/${cand.idx}/${c.rank}.png?scale=${cand.scale}`;
+    const pw = info.pillow_widths ? info.pillow_widths[i] : null;
+    cand.cap.replaceChildren(
+      el('b', {}, `${i + 1} / ${cand.list.length}  `), el('span', { class: 'cand' }, c.text), '  ',
+      el('span', { class: 'evl' + (c.fits ? '' : ' no') }, c.evidence_label),
+      el('br'), `width error ${fmt(c.err, 2)} px · drawn width ${fmt(pw, 2)} px vs gap ${fmt(cand.d.gap_px, 2)} px`);
+  }
+}
+
+function renderCandidates(sec, ov) {
+  const d = sec.data;
+  const box = el('div', { class: 'sec-p cands' },
+    el('h3', {}, sec.title, el('span', { class: 'st ok' }, 'width only')),
+    el('div', { class: 'cap' }, 'source: ' + sec.source),
+    el('p', { class: 'hyp' }, el('b', {}, 'Hypotheses'),
+      'These fit the width; width alone cannot identify the text.'));
+  const src = Object.entries(d.n_fit_by_source || {}).map(([k, v]) => `${k} ${v}`).join(', ') || '-';
+  box.append(kv({
+    slot: d.slot, status: d.status,
+    'gap px': d.gap_px === null ? '-' : `${fmt(d.gap_px, 2)} ± ${fmt(d.sigma_px, 2)} (tolerance ± ${fmt(d.tol_px, 2)})`,
+    'font / size': d.font ? `${d.font} ${fmt(d.size_px, 3)} px` : '-',
+    'gap status': d.gap_status, 'pool size': d.pool_size,
+    'ambiguity (fit)': d.n_fit, 'fit per source': src,
+    'context persons': d.context_persons, 'fits of a context person': d.n_fit_context,
+  }));
+  cand = null;
+  if (d.status !== 'ok') {
+    box.append(el('p', { class: 'cap' }, d.status === 'skipped' ? 'Slot type not attempted.' : 'Gap could not be measured; no candidates.'));
+    return box;
+  }
+  const list = d.candidates || [];
+  if (!list.length) { box.append(el('p', { class: 'cap' }, 'Nothing fits the width.')); return box; }
+  cand = { d, list, i: 0, idx: selIdx, rows: [], info: (ov && ov.data) || {}, img: null, cap: null };
+  // overlay
+  const info = cand.info;
+  box.append(el('h3', {}, 'Overlay', el('span', { class: 'keys-i' }, el('kbd', {}, ','), ' ', el('kbd', {}, '.'))));
+  if (info.available) {
+    const [x0, , x1] = info.crop_box;
+    // render at roughly 2x the panel width, shown fitted to the panel; click for full size
+    cand.scale = Math.max(2, Math.min(8, Math.round(800 / Math.max(1, x1 - x0))));
+    cand.img = el('img', { alt: 'candidate drawn over the bar', title: 'click: full size / fit' });
+    cand.img.addEventListener('click', () => cand.img.parentElement.classList.toggle('full'));
+    const prev = el('button', { type: 'button', title: 'previous candidate (,)' }, '‹');
+    const next = el('button', { type: 'button', title: 'next candidate (.)' }, '›');
+    prev.addEventListener('click', () => candStep(-1));
+    next.addEventListener('click', () => candStep(1));
+    cand.cap = el('div', { class: 'ovcap' });
+    box.append(el('div', { class: 'crop ov' }, cand.img), el('div', { class: 'ovnav' }, prev, cand.cap, next),
+      el('p', { class: 'cap' + (info.method === 'measured' ? '' : ' warn') }, info.note,
+        ' Drawn with Pillow at the fitted font and size: close to, not identical with, the pipeline renderer. ',
+        el('b', { class: 'c-a' }, '┆ gap start / end')));
+  } else {
+    box.append(el('p', { class: 'cap' }, (info && info.note) || (ov ? ov.status.replace('_', ' ') : 'overlay not available')));
+  }
+  // list
+  const extra = d.extra_scores || [];
+  const t = el('table', { class: 'list cl' });
+  t.append(el('tr', {}, ...['#', 'text', 'evidence', 'err px', 'ctx', ...extra, 'fits', 'prior', 'source']
+    .map(h => el('th', {}, h))));
+  list.forEach((c, k) => {
+    const tr = el('tr', { class: c.fits ? '' : 'nofit' },
+      el('td', {}, c.rank), el('td', { class: 'cand' }, c.text),
+      el('td', {}, el('span', { class: 'evl' + (c.fits ? '' : ' no') }, c.evidence_label)),
+      el('td', {}, fmt(c.err, 2)),
+      el('td', { title: 'belongs to a person named in visible context' }, c.context_person ? '●' : ''),
+      ...extra.map(x => el('td', {}, fmt(c[x], 2))),
+      el('td', {}, c.fits ? 'yes' : 'no'), el('td', {}, fmt(c.prior, 2)), el('td', {}, c.source || '-'));
+    tr.addEventListener('click', () => { if (cand) candShow(k); });
+    cand.rows.push(tr);
+    t.append(tr);
+  });
+  box.append(el('h3', {}, `Candidates (${list.filter(c => c.fits).length} of ${d.n_fit} fitting shown` +
+    (list.some(c => !c.fits) ? ', then the nearest that do not fit)' : ')')), el('div', { class: 'tw' }, t),
+    el('p', { class: 'cap' }, 'Ranked: person named in visible context first, then corpus prior, then width error. ' +
+      'Evidence level "Fits (width only)" means the text has the right width and nothing more.'));
+  if (cand.img) candShow(0);
+  else cand.rows[0].classList.add('on');
+  return box;
+}
+
 function panelHead(d) {
   const nav = el('span', { class: 'nav' },
     el('button', { type: 'button', title: 'previous bar ([)' }, '['),
@@ -157,7 +250,14 @@ function renderPanel(d) {
   panel.append(el('h3', {}, 'Per-row edge estimates'),
     chart([{ pts: d.edge_series.left, color: C.left }], { label: 'left: row y / edge x', h: 64 }),
     chart([{ pts: d.edge_series.right, color: C.right }], { label: 'right: row y / edge x', h: 64 }));
-  for (const sec of d.sections || []) panel.append(renderSection(sec));
+  cand = null;
+  const secs = d.sections || [];
+  const ov = secs.find(x => x.key === 'overlay');
+  for (const sec of secs) {
+    if (sec.key === 'candidates' && sec.status === 'ok') panel.append(renderCandidates(sec, ov));
+    else if (sec.key === 'overlay' && sec.status === 'ok') continue;  // drawn inside the candidates section
+    else panel.append(renderSection(sec));
+  }
 }
 
 function nodeFor(idx) { return svg.querySelector(`[data-idx="${idx}"]`); }
@@ -194,6 +294,7 @@ function step(dir) {
 
 function clearSel() {
   selIdx = null;
+  cand = null;
   for (const n of svg.querySelectorAll('.sel')) n.classList.remove('sel');
   history.replaceState(null, '', location.pathname);
   panel.replaceChildren(EMPTY.cloneNode(true));
@@ -236,6 +337,8 @@ document.addEventListener('keydown', ev => {
   else if (k >= '1' && k <= '4') setZoom(+k);
   else if (k === ']') step(1);
   else if (k === '[') step(-1);
+  else if (k === ',') candStep(-1);
+  else if (k === '.') candStep(1);
   else if (k === 'b') { tb.checked = !tb.checked; sync(); }
   else if (k === 'w') { tw.checked = !tw.checked; sync(); }
   else if (k === 'Escape' && selIdx !== null) clearSel();

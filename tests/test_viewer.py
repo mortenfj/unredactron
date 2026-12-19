@@ -22,7 +22,8 @@ LOGIN = "tester@example.com"
 
 def _make_db(path, purposes):
     con = dbm.connect(path)  # creates the real schema
-    img = np.full((60, 120), 255, np.uint8)
+    img_h = max(60, 20 + 20 * len(purposes))
+    img = np.full((img_h, 120), 255, np.uint8)
     for i, _ in enumerate(purposes):
         img[10 + i * 20:22 + i * 20, 20:80] = 0
     buf = io.BytesIO()
@@ -32,7 +33,7 @@ def _make_db(path, purposes):
                     (SHA, "synthetic.pdf", "synthetic.pdf", 1, 1, 1, 0.0))
         con.execute("INSERT INTO pages (doc_sha256, page_no, page_w, page_h, img_w, img_h, "
                     "colorspace, is_gray_native, img_ext, img_bytes) VALUES (?,?,?,?,?,?,?,?,?,?)",
-                    (SHA, 0, 90.0, 45.0, 120, 60, "DeviceGray", 1, "png", buf.getvalue()))
+                    (SHA, 0, 90.0, img_h * 0.75, 120, img_h, "DeviceGray", 1, "png", buf.getvalue()))
         con.execute("INSERT INTO words (doc_sha256, page_no, idx, text, x0, y0, x1, y1, line_id) "
                     "VALUES (?,0,0,'Lorem',2,10,18,22,0)", (SHA,))
         for i, _ in enumerate(purposes):
@@ -246,3 +247,161 @@ def test_how_page(server):
     assert b"href='/how'" in get(srv, "/", AUTH)[1]                        # dashboard links to it
     cfg.require_login = False
     assert get(srv, "/how", {"Host": "attacker.example"})[0] == 403        # host check still on
+
+
+# ------------------------------------------------------------------ candidates (Phase 3)
+CAND_PURPOSES = ["victim_likely", "non_victim_likely", "uncertain", "staff_privacy", None]  # idx 4: unclassified
+NV = 1
+# distinctive synthetic strings per bar; only the non_victim_likely one may ever be served
+CAND_TEXT = {0: "Zebediah Vexwold", 1: "Harold Quimby", 2: "Ottoline Brackstone", 3: "Percival Thrumpkin",
+             4: "Wilhelmina Gorse"}
+
+
+def _cand_json(i, extra=False):
+    rows = [{"text": CAND_TEXT[i], "err": 0.12, "source": "lexicon", "person": f"p{i}", "prior": 3.5,
+             "fits": True, "context_person": i == NV},
+            {"text": f"{CAND_TEXT[i]}x", "err": -0.31, "source": "jmail", "person": f"q{i}", "prior": 1.0,
+             "fits": True, "context_person": False},
+            {"text": f"{CAND_TEXT[i]}@example.com", "err": 4.2, "source": "jmail", "person": f"r{i}",
+             "prior": 0.5, "fits": False, "context_person": False}]
+    if extra:
+        rows[0]["pixel_llr"] = 2.75
+    return json.dumps(rows)
+
+
+def _make_cand_db(path, purpose_table=True):
+    _make_db(path, [None] * len(CAND_PURPOSES))
+    con = sqlite3.connect(path)
+    if purpose_table:
+        con.execute("CREATE TABLE bar_purpose (doc_sha256, page_no, idx, purpose, reasons)")
+        for i, p in enumerate(CAND_PURPOSES):
+            if p is not None:
+                con.execute("INSERT INTO bar_purpose VALUES (?,0,?,?,'synthetic')", (SHA, i, p))
+    from candidates.generate import SCHEMA
+    con.executescript(SCHEMA)
+    for i in range(len(CAND_PURPOSES)):
+        con.execute("INSERT INTO bar_candidates (doc_sha256, page_no, idx, slot, status, font, size_px, gap_px, "
+                    "sigma_px, tol_px, prefix, suffix, gap_status, pool_size, n_fit, n_fit_by_source, "
+                    "context_persons, n_fit_context, candidates, method, updated_at) "
+                    "VALUES (?,0,?,'name','ok','times',16.0,58.5,0.2,0.5,' ','','ok',100,2,?,1,1,?,'t',0)",
+                    (SHA, i, json.dumps({"lexicon": 1, "jmail": 1}), _cand_json(i, extra=i == NV)))
+    con.commit()
+    con.close()
+
+
+@pytest.fixture
+def cand_server(tmp_path):
+    db = tmp_path / "c.db"
+    _make_cand_db(db)
+    cfg = vapp.Config(port=0, db=db, manifest=tmp_path / "none.csv", allowed_logins={LOGIN})
+    srv = vapp.make_server(cfg)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    yield srv, cfg, db
+    srv.shutdown()
+    srv.server_close()
+
+
+def _leaks(body: bytes) -> list[str]:
+    return [t for i, t in CAND_TEXT.items() if i != NV and t.encode() in body]
+
+
+def test_candidates_data_layer_gate(tmp_path):
+    db = tmp_path / "c.db"
+    _make_cand_db(db)
+    con = data.connect_ro(db)
+    for i in range(len(CAND_PURPOSES)):
+        got = data.bar_candidates(con, SHA, 0, i)
+        assert (got is not None) == (i == NV), i
+    d = data.bar_candidates(con, SHA, 0, NV)
+    assert [c["text"] for c in d["candidates"]][:1] == ["Harold Quimby"]
+    assert d["extra_scores"] == ["pixel_llr"]
+    assert [c["evidence_label"] for c in d["candidates"]] == ["Fits (width only)", "Fits (width only)",
+                                                              "Does not fit"]
+    lst = data.candidate_bars(con)
+    assert [(b["idx"], b["top"]) for b in lst] == [(NV, "Harold Quimby")]
+    from viewer import overlay
+    for i in range(len(CAND_PURPOSES)):
+        assert (overlay.overlay_png(con, SHA, 0, i, 1, 2) is not None) == (i == NV), i
+    con.close()
+
+
+def test_candidates_without_purpose_source(tmp_path):
+    db = tmp_path / "n.db"
+    _make_cand_db(db, purpose_table=False)   # every bar unclassified
+    con = data.connect_ro(db)
+    assert data.candidate_bars(con) == []
+    assert all(data.bar_candidates(con, SHA, 0, i) is None for i in range(len(CAND_PURPOSES)))
+    con.close()
+
+
+def test_candidates_never_served_for_restricted_bars(cand_server):
+    srv, _, _ = cand_server
+    pages = ["/", "/docs", "/how", "/candidates", f"/page/{SHA}/0", f"/api/page/{SHA}/0"] + \
+        [f"/api/bar/{SHA}/0/{i}" for i in range(len(CAND_PURPOSES))]
+    for path in pages:
+        code, body = get(srv, path, AUTH)
+        assert code == 200, path
+        assert not _leaks(body), (path, _leaks(body))
+    for i in range(len(CAND_PURPOSES)):
+        code, body = get(srv, f"/api/bar/{SHA}/0/{i}", AUTH)
+        d = json.loads(body)
+        if i == NV:
+            secs = {s["key"]: s for s in d["sections"]}
+            assert secs["candidates"]["status"] == "ok" and secs["overlay"]["status"] == "ok"
+            assert secs["candidates"]["data"]["candidates"][0]["text"] == "Harold Quimby"
+            assert secs["candidates"]["data"]["candidates"][0]["pixel_llr"] == 2.75
+            assert secs["overlay"]["data"]["available"] is True
+        elif "sections" in d:  # unclassified: panel open, candidate sections withheld
+            assert i == 4
+            secs = {s["key"]: s for s in d["sections"]}
+            assert secs["candidates"]["status"] == "withheld" and "data" not in secs["candidates"]
+            assert secs["overlay"]["status"] == "withheld"
+        else:
+            assert d["restricted"] is True
+        for rank in (1, 2, 3):
+            code, png = get(srv, f"/overlay/{SHA}/0/{i}/{rank}.png", AUTH)
+            if i == NV:
+                assert code == 200 and png[:8] == b"\x89PNG\r\n\x1a\n"
+                assert Image.open(io.BytesIO(png)).width % 4 == 0
+            else:
+                assert code == 403, (i, rank)
+                assert not _leaks(png)
+    assert get(srv, f"/overlay/{SHA}/0/{NV}/99.png", AUTH)[0] == 404
+    assert get(srv, f"/overlay/{SHA}/0/{NV}/1.png")[0] == 403                       # login still required
+    assert get(srv, f"/overlay/{SHA}/0/{NV}/1.png", {**AUTH, "Host": "attacker.example"})[0] == 403
+
+
+def test_candidates_page(cand_server):
+    srv, cfg, _ = cand_server
+    assert get(srv, "/candidates")[0] == 403
+    assert get(srv, "/candidates", {**AUTH, "Host": "attacker.example"})[0] == 403
+    code, body = get(srv, "/candidates", AUTH)
+    assert code == 200
+    assert b"Harold Quimby" in body and f"/page/{SHA}/0#bar-{NV}".encode() in body
+    assert b"width alone cannot identify the text" in body
+    for word in (b"confirmed", b"recovered", b"Confirmed", b"Recovered"):
+        assert word not in body
+    assert b"style=" not in body and b"<script>" not in body
+    assert b"href='/candidates'" in get(srv, "/", AUTH)[1]                         # nav + overview link
+    js = get(srv, "/static/candidates.js", AUTH)
+    assert js[0] == 200
+
+
+def test_candidates_top_hidden_when_ambiguous(tmp_path):
+    db = tmp_path / "c.db"
+    _make_cand_db(db)
+    con = sqlite3.connect(db)
+    con.execute("UPDATE bar_candidates SET n_fit = 21 WHERE idx = ?", (NV,))
+    con.commit()
+    con.close()
+    con = data.connect_ro(db)
+    assert data.candidate_bars(con)[0]["top"] is None
+    con.close()
+
+
+def test_overlay_fonts_match_renderer():
+    from viewer import overlay
+    autofit = pytest.importorskip("render.autofit")
+    assert set(overlay.FONT_FILES) == set(autofit.FONTS)
+    for k, p in autofit.FONTS.items():
+        assert overlay.FONT_FILES[k].name == p.rsplit("/", 1)[-1], k

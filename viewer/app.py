@@ -25,7 +25,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
-from . import data, how, sections
+from . import data, how, overlay, sections
 
 HOST = "127.0.0.1"  # default bind
 TAILNET = ipaddress.ip_network((0x64400000, 10))  # CGNAT 100.64/10, used by Tailscale
@@ -128,7 +128,7 @@ def layout(title: str, body: str, scripts: str = "", active: str = "", cls: str 
 <link rel="stylesheet" href="/static/style.css"></head>
 <body class="{cls}"><header class="top">
 <a class="mark" href="/" aria-label="unredactron"><span>un</span><i></i><span>tron</span></a>
-<nav>{link('/', 'Overview', 'dashboard')}{link('/docs', 'Documents', 'docs')}{link('/how', 'How it works', 'how')}</nav>
+<nav>{link('/', 'Overview', 'dashboard')}{link('/docs', 'Documents', 'docs')}{link('/candidates', 'Candidates', 'candidates')}{link('/how', 'How it works', 'how')}</nav>
 <span class="stamp">private &middot; purpose-gated</span></header>
 <main>{body}</main>{scripts}</body></html>"""
 
@@ -244,7 +244,9 @@ def render_dashboard(con, cfg: Config) -> str:
                f"{num(cx.get('two_five', 0))} with 2-5, {num(cx.get('more', 0))} with more, "
                f"{num(cx.get('none', 0))} with none.</p>" if cx.get("with_person") else "")
             + "<p class='fine'>Skipped slots: account, routing, card and passcode numbers are never attempted. "
-            "A fitting candidate is a hypothesis, not a result.</p>")
+            "A fitting candidate is a hypothesis, not a result.</p>"
+            + ("<a class='morelink' href='/candidates'>Candidates per bar, lowest ambiguity first &rarr;</a>"
+               if rec["slots"] else ""))
     pending = ("<ul class='pending'>"
                "<li>Benchmark metrics over time<span>0.4</span></li>"
                "<li>Background jobs<span>&mdash;</span></li></ul>")
@@ -303,6 +305,55 @@ def render_docs(con) -> str:
     return layout("Documents", body, "<script src='/static/docs.js'></script>", active="docs")
 
 
+def _fx(v, d: int = 2) -> str:
+    return "-" if v is None else f"{v:.{d}f}"
+
+
+def render_candidates(con) -> str:
+    items = data.candidate_bars(con)
+    rows = []
+    for i, b in enumerate(items):
+        href = f"/page/{esc(b['sha'])}/{b['page_no']}#bar-{b['idx']}"
+        nf = b["n_fit"]
+        if b["status"] != "ok":
+            top = f"<span class='dim'>{esc(b['status'].replace('_', ' '))}</span>"
+        elif b["top"] is not None:
+            top = f"<span class='cand'>{esc(b['top'])}</span> <span class='evl'>Fits (width only)</span>"
+        elif nf == 0:
+            top = "<span class='dim'>nothing fits</span>"
+        else:
+            top = f"<span class='dim'>{num(nf)} fit: too many to list</span>"
+        ctx = (f"{num(b['n_fit_context'])} / {num(b['context_persons'])}"
+               if b["context_persons"] else "<span class='dim'>-</span>")
+        gap = (f"{_fx(b['gap_px'])} <span class='dim'>&plusmn;{_fx(b['sigma_px'])}</span>"
+               if b["gap_px"] is not None else "<span class='dim'>-</span>")
+        rows.append(
+            f"<tr><td class='n dim'>{i + 1}</td><td><a href='{href}'>{esc(b['filename'] or b['sha'][:12])}</a></td>"
+            f"<td class='n'>{b['page_no'] + 1}</td><td class='n dim'>{b['idx']}</td>"
+            f"<td>{esc(b['slot'])}</td><td class='n' data-v='{b['gap_px'] or 0}'>{gap}</td>"
+            f"<td class='n'>{num(nf) if nf is not None else '<span class=dim>-</span>'}</td>"
+            f"<td class='n' data-v='{b['n_fit_context'] or 0}'>{ctx}</td><td class='top'>{top}</td></tr>")
+    n_ok = sum(1 for b in items if b["status"] == "ok")
+    body = (head("Candidates", f"<span id='count'>{len(items):,}</span> of {len(items):,} cleared bars "
+                 f"&middot; {n_ok:,} scored")
+            + "<p class='hyp'><b>Hypotheses</b>These fit the width; width alone cannot identify the text. "
+            "Every candidate here is at evidence level <i>Fits (width only)</i>. Only bars the purpose gate "
+            "cleared as non_victim_likely are listed.</p>"
+            + "<div class='filterbar'><label><span>filter</span>"
+            "<input id='filter' placeholder='file, slot or text' autocomplete='off' spellcheck='false'>"
+            "</label><kbd>/</kbd><label class='chk'><input type='checkbox' id='only-open'> only scored</label></div>"
+            "<table class='data list' id='doclist'><thead><tr>"
+            "<th data-k='n' class='n'>#</th><th data-k='s'>file</th><th data-k='n' class='n'>page</th>"
+            "<th data-k='n' class='n'>bar</th><th data-k='s'>slot</th><th data-k='n' class='n'>gap px</th>"
+            "<th data-k='n' class='n' title='candidates within tolerance of the gap'>fit</th>"
+            "<th data-k='n' class='n' title='fitting candidates of a person named in visible context / "
+            "persons named'>context fit</th>"
+            f"<th>top candidate (shown when {data.TOP_SHOWN_MAX_FIT} or fewer fit)</th>"
+            "</tr></thead><tbody>" + ("".join(rows) or "<tr><td colspan='9' class='dim'>no candidates yet"
+                                      "</td></tr>") + "</tbody></table>")
+    return layout("Candidates", body, "<script src='/static/candidates.js'></script>", active="candidates")
+
+
 def render_page(con, sha: str, page_no: int) -> str | None:
     doc, meta = data.document(con, sha), data.page_meta(con, sha, page_no)
     if not doc or not meta:
@@ -356,6 +407,7 @@ def render_page(con, sha: str, page_no: int) -> str | None:
   <dt><kbd>&larr;</kbd> <kbd>&rarr;</kbd></dt><dd>previous / next page</dd>
   <dt><kbd>1</kbd>&ndash;<kbd>4</kbd></dt><dd>zoom</dd>
   <dt><kbd>b</kbd> <kbd>w</kbd></dt><dd>toggle bars / words</dd>
+  <dt><kbd>,</kbd> <kbd>.</kbd></dt><dd>previous / next candidate overlay</dd>
   <dt><kbd>esc</kbd></dt><dd>clear selection</dd></dl></div></aside></div>"""
     return layout(f"{doc['filename']} p{page_no + 1}", body,
                   "<script src='/static/page.js'></script>", cls="pageview")
@@ -366,6 +418,8 @@ ROUTES = [
     ("dashboard", re.compile(r"^/$")),
     ("docs", re.compile(r"^/docs$")),
     ("how", re.compile(r"^/how$")),
+    ("candidates", re.compile(r"^/candidates$")),
+    ("overlay", re.compile(rf"^/overlay/({SHA_RE})/(\d+)/(\d+)/(\d+)\.png$")),
     ("page", re.compile(rf"^/page/({SHA_RE})/(\d+)$")),
     ("img", re.compile(rf"^/img/({SHA_RE})/(\d+)$")),
     ("api_page", re.compile(rf"^/api/page/({SHA_RE})/(\d+)$")),
@@ -437,6 +491,24 @@ class Handler(BaseHTTPRequestHandler):
     def r_how(self, query):
         with self._con() as con:
             self._send(200, render_how(con).encode())
+
+    def r_candidates(self, query):
+        with self._con() as con:
+            self._send(200, render_candidates(con).encode())
+
+    def r_overlay(self, sha, page, idx, rank, query):
+        try:
+            scale = max(1, min(16, int(query.get("scale", ["4"])[0])))
+        except ValueError:
+            scale = 4
+        with self._con() as con:
+            rec = data.bar_record(con, sha, int(page), int(idx))
+            if rec is None:
+                return self._err(404, "no such bar")
+            if rec[1] not in data.CANDIDATE_OK:   # restricted AND unclassified
+                return self._err(403, "restricted by purpose gate")
+            res = overlay.overlay_png(con, sha, int(page), int(idx), int(rank), scale)
+        return self._send(200, res[0], "image/png") if res else self._err(404, "no overlay")
 
     def r_page(self, sha, page, query):
         with self._con() as con:

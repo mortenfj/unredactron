@@ -1,8 +1,11 @@
-# Build context for viewer/Dockerfile: viewer code and the public manifest only.
+# Build context for viewer/Dockerfile: viewer code, the public manifest and the render fonts only.
 # The DB is mounted read-only at run time; secrets never enter the image.
 *
 !viewer/
 !corpus/manifest.csv
+!fonts/fonts/
+fonts/fonts/cambriai.ttf
+fonts/fonts/cambriaz.ttf
 viewer/local.toml
 viewer/.env
 viewer/compose.yaml

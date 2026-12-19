@@ -518,3 +518,37 @@ ol.status-strip { list-style: none; margin: 0; padding: 0; }
   .mt-note { grid-column: 1 / -1; }
   .stt { grid-template-columns: 1fr; gap: 4px; }
 }
+
+/* ------------------------------------------------------------ candidates (width-only hypotheses) */
+.hyp { margin: 10px 0 14px; padding: 8px 12px; font-size: 12.5px; color: var(--ink-2);
+       border: 1px solid var(--rule-2); border-left: 2px solid var(--accent); background: var(--bg); }
+.hyp b { display: block; margin-bottom: 3px; font: 500 10.5px/1.2 var(--mono); text-transform: uppercase;
+         letter-spacing: .13em; color: var(--accent); }
+.hyp i { font-style: normal; color: var(--ink); }
+.cand { font-family: var(--mono); color: var(--ink); }
+.evl { font: 10px/1 var(--mono); padding: 2px 5px; border: 1px dashed var(--rule-2); color: var(--ink-2);
+      white-space: nowrap; text-transform: uppercase; letter-spacing: .06em; }
+.evl.no { color: var(--faint); border-color: var(--rule); }
+.keys-i { margin-left: auto; text-transform: none; letter-spacing: 0; }
+.crop.ov img { display: block; width: 100%; height: auto; image-rendering: auto; cursor: zoom-in; }
+.crop.ov.full img { width: auto; max-width: none; image-rendering: pixelated; cursor: zoom-out; }
+.ovnav { display: flex; align-items: center; gap: 8px; margin-top: 6px; }
+.ovnav button { flex: none; font: 14px/1 var(--mono); color: var(--ink-2); background: transparent;
+                border: 1px solid var(--rule-2); padding: 4px 9px; cursor: pointer; }
+.ovnav button:hover { border-color: var(--accent); color: var(--accent); }
+.ovcap { flex: 1; font: 11.5px/1.5 var(--mono); color: var(--dim); word-break: break-word; }
+.ovcap b { font-weight: 500; color: var(--ink-2); }
+.cap.warn { color: #d9b56a; }
+.cap .c-a { color: var(--accent); }
+.cands .tw { max-height: 360px; overflow: auto; border: 1px solid var(--rule); }
+#panel table.cl th { position: sticky; top: 0; background: var(--bg-2); text-align: left; font-weight: 400;
+                     color: var(--dim); padding: 4px 8px 4px 0; border-bottom: 1px solid var(--rule-2); }
+#panel table.cl { font-size: 11.5px; }
+#panel table.cl td { white-space: nowrap; cursor: pointer; }
+#panel table.cl tr.on td { background: var(--accent-dim); }
+#panel table.cl tr.on td.cand { color: var(--accent); }
+#panel table.cl tr.nofit td { color: var(--faint); }
+#panel table.cl tr:hover td { background: var(--bg-3); }
+#doclist td.top { max-width: 460px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+a.morelink { display: inline-block; margin-top: 10px; font: 12px var(--mono); color: var(--accent); }
+a.morelink:hover { text-decoration: underline; }

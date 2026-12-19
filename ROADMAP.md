@@ -249,6 +249,24 @@ the page to ±0 px horizontally, and the per-pixel difference is at noise level.
 
 ## Phase 2: Gap and bar geometry
 
+**Status 2026-12-19: done (exit criterion met on dev; held-out 1 point under, within noise).** Code at b112267.
+- Bench dev (saved run 20261219, `--gap gap.measure:estimate`): gap within 1 px **95.2%** of 1,714 bars
+  (closed 98.7%, open 90.1%, median |err| 0.02 px); coverage names **97.1%**, all 97.8%; names top-1 5.2%,
+  top-20 45.2% (width only). With the pixel matcher (`gap[...]+pixels`): top-1 35.3%, names 20.0%, email 76.8%.
+- Bench held-out, run once, no tuning (20261219-120219): gap within 1 px **94.0%** of 383 (closed 98.7%,
+  open 86.3%); coverage names **97.0%**, all 97.9%. 94.0% vs 95.2% on dev is ~1 binomial SE (n=383).
+- Real pages (`candidates.selftest --n 200`, painted bars on visible text, corpus style): covered **95.0%**,
+  within 1 px 91.5%; closed gaps (status ok, n=66) median |err| **0.039 px**. Per font: times n=184 covered
+  95.7% med 0.078 px; calibri 7, 100%, 0.041; courier 3, 100%, 0.10; arial/cambria_bold/garamond 1 each,
+  covered; times_bold 3, 33%, 6.8 px (we lack TNR Bold). 98 spans alone on their line are outside the frame
+  (no gap to measure).
+- Fixes that got there: punctuation of OCR tokens that straddle a bar kept as visible anchors (05a48cd);
+  the space before right-open bars decided from the text, not the bar edge (14862aa); sigma 1.0 px for right
+  pens mirrored from the left padding (b112267). Tab-column bars (bench gap starts at the column, the
+  estimator after label + space) remain off by one space in the gap metric but not in candidate widths.
+- Left for later: fonts we lack (TNR Bold, Calibri Bold, Segoe UI) dominate real-page errors; OCR-dropped
+  punctuation between visible text and a bar ('Name <[bar]>') is being fixed separately (gap.measure.absorb_punct).
+
 **Status 2026-12-18:** `gap/` + `render/autofit.py`.
 - Bar rectangles are measured to ±0.03 px.
 - Corpus bars equal the hidden text's advance box with no padding (top and bottom match ascent and descent).

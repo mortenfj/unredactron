@@ -403,9 +403,10 @@ def render_page(con, sha: str, page_no: int) -> str | None:
   <nav class="pager">{prev_l}<div class="cells">{''.join(cells)}</div>{next_l}</nav></div>
 </div>
 <div class="toolbar">
- <span class="seg-ctl" role="group" aria-label="zoom"><span class="lbl">zoom</span>
-  <button data-zoom="1">1&times;</button><button data-zoom="2">2&times;</button><button
-  data-zoom="3">3&times;</button><button data-zoom="4">4&times;</button></span>
+ <label class="zoomctl"><span class="lbl">zoom</span>
+  <input type="range" id="zoom" min="1" max="10" step="1" value="1" list="zoomticks" aria-label="zoom">
+  <datalist id="zoomticks">{''.join(f'<option value="{z}"></option>' for z in range(1, 11))}</datalist>
+  <output id="zoomval">1&times;</output></label>
  <label class="tog"><input type="checkbox" id="t-bars" checked><span>bars</span><kbd>b</kbd></label>
  <label class="tog"><input type="checkbox" id="t-words"><span>text-layer words</span><kbd>w</kbd></label>
  <label class="tog"><input type="checkbox" id="t-cand" checked><span>candidate on page</span><kbd>o</kbd></label>
@@ -418,7 +419,8 @@ def render_page(con, sha: str, page_no: int) -> str | None:
  <aside id="panel"><div class="empty"><p>Select a bar on the page to inspect it.</p>
   <dl class="keys"><dt><kbd>[</kbd> <kbd>]</kbd></dt><dd>previous / next bar</dd>
   <dt><kbd>&larr;</kbd> <kbd>&rarr;</kbd></dt><dd>previous / next page</dd>
-  <dt><kbd>1</kbd>&ndash;<kbd>4</kbd></dt><dd>zoom</dd>
+  <dt><kbd>1</kbd>&ndash;<kbd>9</kbd> <kbd>0</kbd></dt><dd>zoom 1&times;&ndash;9&times;, 10&times;</dd>
+  <dt><kbd>+</kbd> <kbd>-</kbd></dt><dd>zoom in / out</dd>
   <dt><kbd>b</kbd> <kbd>w</kbd></dt><dd>toggle bars / words</dd>
   <dt><kbd>,</kbd> <kbd>.</kbd></dt><dd>previous / next candidate overlay</dd>
   <dt><kbd>o</kbd></dt><dd>candidate drawn on the page</dd>

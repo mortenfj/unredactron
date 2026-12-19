@@ -14,7 +14,10 @@ const SLUG = { non_victim_likely: 'nv', staff_privacy: 'sp', victim_likely: 'vl'
 // colours for marks drawn on the light crop and on the dark charts
 const C = { x: '#2f6bd8', y: '#0b8a63', word: '#c2379b', ink: '#d9d3c7', left: '#6f9cf0', right: '#e3708a' };
 const zq = new URLSearchParams(location.search).get('z');
-let zoom = +((zq && /^[1-4]$/.test(zq)) ? zq : (localStorage.getItem('viewer.zoom') || 1));
+const ZMAX = 10;
+const zok = v => /^([1-9]|10)$/.test(String(v));
+let zoom = +(zok(zq) ? zq : (zok(localStorage.getItem('viewer.zoom')) ? localStorage.getItem('viewer.zoom') : 1));
+const zin = document.getElementById('zoom'), zout = document.getElementById('zoomval');
 let bars = [], selIdx = null;
 const EMPTY = panel.firstElementChild.cloneNode(true);
 
@@ -41,6 +44,7 @@ function kv(obj) {
 }
 
 function setZoom(z) {
+  z = Math.max(1, Math.min(ZMAX, Math.round(z)));
   // keep the point at the centre of the stage fixed while zooming
   const cx = (stage.scrollLeft + stage.clientWidth / 2) / (W * zoom || 1);
   const cy = (stage.scrollTop + stage.clientHeight / 2) / (H * zoom || 1);
@@ -50,7 +54,8 @@ function setZoom(z) {
   img.style.height = (H * z) + 'px';
   svg.setAttribute('width', W * z);
   svg.setAttribute('height', H * z);
-  for (const b of document.querySelectorAll('[data-zoom]')) b.classList.toggle('on', +b.dataset.zoom === z);
+  if (zin) zin.value = z;
+  if (zout) zout.textContent = z + '×';
   stage.scrollLeft = cx * W * z - stage.clientWidth / 2;
   stage.scrollTop = cy * H * z - stage.clientHeight / 2;
 }
@@ -378,7 +383,7 @@ async function load() {
   if (m) openBar(+m[1]);
 }
 
-for (const b of document.querySelectorAll('[data-zoom]')) b.addEventListener('click', () => setZoom(+b.dataset.zoom));
+if (zin) zin.addEventListener('input', () => setZoom(+zin.value));
 const tb = document.getElementById('t-bars'), tw = document.getElementById('t-words');
 const sync = () => { svg.classList.toggle('nobars', !tb.checked); svg.classList.toggle('nowords', !tw.checked); };
 tb.addEventListener('change', sync); tw.addEventListener('change', sync); sync();
@@ -397,7 +402,10 @@ document.addEventListener('keydown', ev => {
   const k = ev.key;
   if (k === 'ArrowLeft') go('prev');
   else if (k === 'ArrowRight') go('next');
-  else if (k >= '1' && k <= '4') setZoom(+k);
+  else if (k >= '1' && k <= '9') setZoom(+k);
+  else if (k === '0') setZoom(10);
+  else if (k === '+' || k === '=') setZoom(zoom + 1);
+  else if (k === '-') setZoom(zoom - 1);
   else if (k === ']') step(1);
   else if (k === '[') step(-1);
   else if (k === ',') candStep(-1);

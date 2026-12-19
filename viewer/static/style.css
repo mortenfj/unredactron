@@ -567,3 +567,7 @@ ol.status-strip { list-style: none; margin: 0; padding: 0; }
 a.morelink { display: inline-block; margin-top: 10px; font: 12px var(--mono); color: var(--accent); }
 a.morelink:hover { text-decoration: underline; }
 #overlay .pagecand { cursor: pointer; image-rendering: auto; }
+.zoomctl { display: inline-flex; align-items: center; gap: 8px; }
+.zoomctl .lbl { font: 10.5px/1 var(--mono); text-transform: uppercase; letter-spacing: .12em; color: var(--ink-2); }
+.zoomctl input[type=range] { width: 180px; accent-color: var(--accent); }
+.zoomctl output { font: 12px/1 var(--mono); min-width: 3ch; color: var(--ink); }

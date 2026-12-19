@@ -25,7 +25,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
-from . import data, sections
+from . import data, how, sections
 
 HOST = "127.0.0.1"  # default bind
 TAILNET = ipaddress.ip_network((0x64400000, 10))  # CGNAT 100.64/10, used by Tailscale
@@ -128,7 +128,7 @@ def layout(title: str, body: str, scripts: str = "", active: str = "", cls: str 
 <link rel="stylesheet" href="/static/style.css"></head>
 <body class="{cls}"><header class="top">
 <a class="mark" href="/" aria-label="unredactron"><span>un</span><i></i><span>tron</span></a>
-<nav>{link('/', 'Overview', 'dashboard')}{link('/docs', 'Documents', 'docs')}</nav>
+<nav>{link('/', 'Overview', 'dashboard')}{link('/docs', 'Documents', 'docs')}{link('/how', 'How it works', 'how')}</nav>
 <span class="stamp">private &middot; purpose-gated</span></header>
 <main>{body}</main>{scripts}</body></html>"""
 
@@ -221,6 +221,8 @@ def render_dashboard(con, cfg: Config) -> str:
 
     body = (head("Corpus overview", f"{num(total)} bars measured in {num(d['documents'])} "
                  "released PDFs")
+            + "<a class='howlink' href='/how'><b>New here?</b><span>How unredactron works, and "
+            "which bars it refuses to touch, in eight plain steps.</span><i>Read &rarr;</i></a>"
             + strip
             + "<div class='cols'><div>"
             + sec(1, "Bars by purpose class", purpose_html)
@@ -231,6 +233,11 @@ def render_dashboard(con, cfg: Config) -> str:
             + sec(5, "Database tables", tables)
             + "</div></div>")
     return layout("Overview", body, active="dashboard")
+
+
+def render_how(con) -> str:
+    body = how.body(data.purpose_counts(con), data.document_count(con))
+    return layout("How it works", body, active="how", cls="how")
 
 
 def render_docs(con) -> str:
@@ -325,6 +332,7 @@ def render_page(con, sha: str, page_no: int) -> str | None:
 ROUTES = [
     ("dashboard", re.compile(r"^/$")),
     ("docs", re.compile(r"^/docs$")),
+    ("how", re.compile(r"^/how$")),
     ("page", re.compile(rf"^/page/({SHA_RE})/(\d+)$")),
     ("img", re.compile(rf"^/img/({SHA_RE})/(\d+)$")),
     ("api_page", re.compile(rf"^/api/page/({SHA_RE})/(\d+)$")),
@@ -392,6 +400,10 @@ class Handler(BaseHTTPRequestHandler):
     def r_docs(self, query):
         with self._con() as con:
             self._send(200, render_docs(con).encode())
+
+    def r_how(self, query):
+        with self._con() as con:
+            self._send(200, render_how(con).encode())
 
     def r_page(self, sha, page, query):
         with self._con() as con:

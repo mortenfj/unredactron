@@ -87,19 +87,28 @@ def manifest_counts(path: str | Path) -> dict:
         return dict(Counter(r.get("status") or "?" for r in csv.DictReader(f)).most_common())
 
 
-def dashboard(con, manifest: str | Path) -> dict:
+def purpose_counts(con) -> dict[str, int]:
+    """{purpose class: number of bars}, most common first (counts only)."""
     pexpr, _, join = purpose_sql(con)
-    one = lambda q: con.execute(q).fetchone()[0]  # noqa: E731
     purposes = Counter()
     for r in con.execute(f"SELECT {pexpr} AS p, COUNT(*) FROM bars b {join} GROUP BY p"):
         purposes[normalize_purpose(r[0])] += r[1]
+    return dict(purposes.most_common())
+
+
+def document_count(con) -> int:
+    return con.execute("SELECT COUNT(*) FROM documents").fetchone()[0]
+
+
+def dashboard(con, manifest: str | Path) -> dict:
+    one = lambda q: con.execute(q).fetchone()[0]  # noqa: E731
     return {
         "documents": one("SELECT COUNT(*) FROM documents"),
         "pages": one("SELECT COUNT(*) FROM pages"),
         "bars": one("SELECT COUNT(*) FROM bars"),
         "bars_on_line": one("SELECT COUNT(*) FROM bars WHERE line_id IS NOT NULL"),
         "bars_standalone": one("SELECT COUNT(*) FROM bars WHERE line_id IS NULL"),
-        "purpose": dict(purposes.most_common()),
+        "purpose": purpose_counts(con),
         "purpose_line": purpose_line_counts(con),
         "bars_per_page": bars_per_page_hist(con),
         "docs_with_bars": one("SELECT COUNT(DISTINCT doc_sha256) FROM bars"),

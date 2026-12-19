@@ -229,3 +229,20 @@ def test_staff_privacy_is_restricted():
     assert data.is_restricted("staff_privacy")
     assert data.is_restricted("victim_likely") and data.is_restricted("uncertain")
     assert not data.is_restricted("non_victim_likely")
+
+
+def test_how_page(server):
+    srv, cfg = server
+    assert get(srv, "/how")[0] == 403                                      # no login header
+    assert get(srv, "/how", {"Tailscale-User-Login": "intruder@example.com"})[0] == 403
+    assert get(srv, "/how", {**AUTH, "Host": "attacker.example"})[0] == 403
+    code, body = get(srv, "/how", AUTH)
+    assert code == 200 and b"How it works" in body
+    # counts only: nothing about any single document, bar or its context
+    for leak in (b"Lorem", b"synthetic.pdf", SHA.encode(), b"/crop/", b"/img/", b"/api/"):
+        assert leak not in body
+    assert b"style=" not in body                                           # CSP: no inline styles
+    assert b"<script" not in body
+    assert b"href='/how'" in get(srv, "/", AUTH)[1]                        # dashboard links to it
+    cfg.require_login = False
+    assert get(srv, "/how", {"Host": "attacker.example"})[0] == 403        # host check still on

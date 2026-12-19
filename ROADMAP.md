@@ -380,6 +380,27 @@ for them.
 **Exit criteria:** on the benchmark, the answer is among the fitting candidates
 for at least 90% of name redactions (coverage of the candidate set).
 
+**Status 2026-12-19 (Phase 3 goal closed; cand-v7):**
+- Pipeline (`candidates/`): slot typing, lexicon pools (name, email, phone, address; names in capitals on
+  capitalised lines, middle initials without period), width tables, pixel evidence (`evidence.pixels`,
+  used only where the visible line fits exact/good), trust tiers (width only / plausible / supported /
+  corroborated; "supported" needs llr > 0 where pixels apply, llr < -3 caps at plausible), flank
+  corroboration, ranking. All 1,136 cleared bars regenerated as cand-v7.
+- End-to-end real-page self-test (`selftest --e2e --n 300`, leave-doc-out, document-hash split fixed
+  before tuning, weights tuned on the tune half only). Held-out half: truth in pool 100%, top-20 57.0%,
+  names top-1 24.7%, emails top-1 44.9%; exact-fit lines top-1 46.5% / top-20 76.1%, poor 10.8% / 29.7%.
+  Truth llr < -3 on exact/good lines: 2 of 130 (1.5%).
+- Fonts: real Microsoft fonts (gitignored fonts/ms) as extra search fonts. Cleared bars whose adjacent
+  visible runs fit exact/good (stored page fits): 9.7% -> 23.1%; by the generator's own fresh fits 244 of
+  608 measured bars (40%). Measured ceiling, not 50%: the rest are scans, faxes and rescaled renders;
+  with 32 font searches per page (vs 4) the best fit on sampled poor pages still has median MAE 32 and
+  0.7% exact ink pixels (17 of 18 pages ~0% exact/good), at 5x the CPU.
+- absorb_punct (OCR-dropped brackets, also when touching the bar): dev bench unchanged, 95.2% within 1 px.
+- Junk audit (`python -m candidates.audit`): 0 garbled in any top-5, flagged email top-1 1.4%.
+- Bench names coverage 97.1% (exit criterion 90% met); names top-1 5.2% by width, 19.8% with pixels.
+- Open: the sentence (context) evidence layer; uncertain bars re-gate (`gate/regate.py`, separate table,
+  0 unsafe passes on 206 hand-labelled bars, ~1% yield) awaiting the full run and the owner's merge decision.
+
 ---
 
 ## Phase 4: Validation (independent evidence, combined into one score)

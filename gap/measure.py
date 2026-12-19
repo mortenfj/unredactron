@@ -30,6 +30,9 @@ from render.autofit import DBPage, OWord, PageFitter, text_width, spec_for
 # average (positive = bar wider than the text). Learned from the bench dev split (gap.measure
 # --learn) and the corpus closed gaps (gap/model.py summary); see data/gap/padding.json.
 PAD_OPEN = {"left": 0.0, "right": 0.0, "sigma": 1.0}
+# 1-sigma of a right pen inferred by mirroring the measured left padding (no visible text on the right).
+# Padding is not always symmetric; tuned on the bench DEV split so 2 sigma covers ~92% of those residuals.
+SIG_MIRROR = 1.0
 _LEARNED = None
 
 _cache: dict = {}
@@ -183,7 +186,7 @@ def estimate(page, bar: dict) -> dict | None:
                              0.0 if prefix == "" else (g.get("kern_left_space") or 0.0)) if left_known else None
         if pad_l is not None:
             # bars are drawn with the same padding on both sides (corpus: none on either side)
-            R, sig_r = geom["x1"] - pad_l, 0.5
+            R, sig_r = geom["x1"] - pad_l, SIG_MIRROR
         else:
             R, sig_r = geom["x1"] - pad["right"], pad["sigma"]
     sigma = math.sqrt(sig_l ** 2 + sig_r ** 2) + 0.05

@@ -171,6 +171,7 @@ def absorb_punct(gray: np.ndarray, pen: float, edge: float, side: str, spec, bas
     if not len(ink):
         return None
     xl, xr = ca + float(ink[0]), ca + float(ink[-1]) + 1
+    touch = (xr >= cb - 0.5) if side == "left" else (xl <= ca + 0.5)
     best = None
     for ch in (OPEN_PUNCT if side == "left" else CLOSE_PUNCT):
         adv = text_width(spec, ch)
@@ -181,7 +182,11 @@ def absorb_punct(gray: np.ndarray, pen: float, edge: float, side: str, spec, bas
             if not len(cols):
                 continue
             e0, e1 = r.left + float(cols[0]), r.left + float(cols[-1]) + 1
-            if max(abs(e0 - xl), abs(e1 - xr)) > tol:
+            if side == "left":      # ink cut at the window's bar side: the glyph touches the bar
+                far, near = abs(e0 - xl), (abs(e1 - xr) if not touch else (0.0 if xr - tol <= e1 <= edge + 1.5 else 99.0))
+            else:
+                far, near = abs(e1 - xr), (abs(e0 - xl) if not touch else (0.0 if edge - 1.5 <= e0 <= xl + tol else 99.0))
+            if max(far, near) > tol:
                 continue
             pred = np.zeros_like(obs)                       # coverage of the glyph in the window
             h, w = r.coverage.shape

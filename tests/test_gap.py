@@ -194,3 +194,11 @@ def test_absorb_dropped_angle_brackets():
     assert left and left[1] == "<" and abs(left[0] - pens[a + 1]) < 0.5
     assert right and right[1] == ">" and abs(right[0] - pens[b]) < 0.5
     assert absorb_punct(np.full((50, 420), 255, np.uint8), pens[a - 1], x0, "left", spec, 30, 16.0, sp) is None
+    # the bar overlaps the glyph tips: the ink reaches the window edge and is cut there
+    g2 = gray.copy()
+    xa, xb = float(np.floor(pens[a + 1])) - 1.0, float(np.ceil(pens[b])) + 1.0
+    g2[16:36, int(xa):int(xb)] = 0
+    left = absorb_punct(g2, pens[a - 1], xa, "left", spec, 30, 16.0, sp)
+    right = absorb_punct(g2, pens[b + 2], xb, "right", spec, 30, 16.0, sp)
+    assert left and left[1] == "<" and abs(left[0] - pens[a + 1]) < 0.5
+    assert right and right[1] == ">" and abs(right[0] - pens[b]) < 0.5

@@ -51,7 +51,7 @@ from . import pool as P
 from . import widths as W
 from .slots import ATTEMPTED, slot_type
 
-METHOD = "cand-v8"
+METHOD = "cand-v9"
 # trust tiers (higher = better). corroborated (a duplicate document shows the string) comes later.
 TIER_WIDTH, TIER_PLAUSIBLE, TIER_SUPPORTED, TIER_CORROBORATED = 1, 2, 3, 4
 TIER_NAMES = {TIER_WIDTH: "width_only",          # generated / never seen, no link to the page
@@ -131,11 +131,15 @@ def blanks(slot: str, lt: str | None, rt: str | None, est: dict) -> tuple[str, s
     pre, suf = default_blanks(lt, rt)
     if "prefix" in est:
         pre = est["prefix"]
+    if "suffix" in est:          # e.g. a justified line's stretched space, taken out of the gap at its width
+        suf = est["suffix"]
     if lt and (lt.endswith("@") or lt.lower().endswith("mailto:")):
         pre = ""
     if slot == "email_local" or (rt and rt[0] == "@"):
         suf = ""
     right = rt[0] if (rt and est.get("right_px") is not None) else None
+    if est.get("justified_right"):
+        right = None             # a (stretched) space still follows the hidden text: no pair kerning
     if est.get("right_px") is None:
         suf, right = "", None
     return pre, suf, right
@@ -175,11 +179,13 @@ def fit_quality(est: dict) -> str | None:
 def assign_tiers(seen, in_ctx, in_doc, llr, pixels_apply: bool) -> np.ndarray:
     """Trust tier per candidate. seen: in the corpus; in_ctx/in_doc: its person is named on the line /
     page; llr: pixel log-likelihood ratio (NaN = not scored). Where pixels apply, "supported" also needs
-    llr > LLR_SUPPORT, and llr < LLR_CAP caps the tier at "plausible"."""
+    llr > LLR_SUPPORT, and llr < LLR_CAP caps the tier at "plausible". Without pixels, "plausible" at most."""
     seen, in_ctx, in_doc = (np.asarray(a, bool) for a in (seen, in_ctx, in_doc))
     llr = np.asarray(llr, np.float64)
     link = in_ctx | in_doc
-    sup = seen & link
+    # "supported" needs the pixels to have been checked and to agree: on the realistic self-test, supported
+    # without a pixel check was right 7 of 33 times (corpus + named on a page full of names means little)
+    sup = seen & link & bool(pixels_apply)
     if pixels_apply:
         sup &= np.nan_to_num(llr, nan=-np.inf) > LLR_SUPPORT
     tier = np.where(sup, TIER_SUPPORTED, np.where(seen | link, TIER_PLAUSIBLE, TIER_WIDTH))

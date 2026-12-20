@@ -209,6 +209,22 @@ def absorb_punct(gray: np.ndarray, pen: float, edge: float, side: str, spec, bas
     return (best[1], best[2]) if best else None
 
 
+JUST_MIN_PX = 0.75     # line space this much above the font's own space: a stretched (justified) line
+JUST_MAX_SD = 0.6      # ... with spaces this consistent (justification stretches every space equally)
+
+
+def line_space(runs: list[dict], sp: float) -> tuple[float, float] | None:
+    """(median, sd) of the pen-to-pen spaces between neighbouring well-fitted runs on one line, from at
+    least 3 spaces; None when unknown. Justified lines stretch every space beyond the font's own."""
+    rs = sorted(runs, key=lambda r: r["pen_start"])
+    gaps = [b["pen_start"] - a["pen_end"] for a, b in zip(rs, rs[1:])
+            if a.get("quality") in ("exact", "good") and b.get("quality") in ("exact", "good")
+            and a.get("baseline") == b.get("baseline") and 0 < b["pen_start"] - a["pen_end"] < 3 * sp]
+    if len(gaps) < 3:
+        return None
+    return float(np.median(gaps)), float(np.std(gaps))
+
+
 def estimate(page, bar: dict) -> dict | None:
     key = id(page)
     st = _cache.get(key)
@@ -251,6 +267,21 @@ def estimate(page, bar: dict) -> dict | None:
         m = st.margin_near(geom["x0"], set(lids))
         if m is not None and L + 2 <= m <= geom["x0"] + 3:
             L, sig_l, prefix = m, 0.1, ""
+    # justified line: the blank between the visible text and the bar is the line's stretched space,
+    # not the font's own; take it out of the gap at its measured width
+    suffix = "suffix_from_default"
+    justified_right = False
+    js = line_space(runs, sp)
+    if js is not None and js[0] > sp + JUST_MIN_PX and js[1] <= JUST_MAX_SD:
+        ls, lsd = js
+        lc = g.get("left_char") or ""
+        if L is not None and prefix is None and lc and lc not in "<\"'(\u201c\u2018[":
+            L, sig_l, prefix = L + ls, math.sqrt((sig_l or 0) ** 2 + lsd ** 2 + 0.1 ** 2), ""
+        rrun = next((r for r in runs if R is not None and abs(r["pen_start"] - R) < 1e-3), None)   # gap.model rounds pens to 4 dp
+        rc = (rrun or {}).get("text", "")[:1]
+        if R is not None and "right" not in absorbed and rc and rc not in ">\"')\u201d\u2019],.;:?!":
+            R, sig_r, suffix = R - ls, math.sqrt((sig_r or 0) ** 2 + lsd ** 2 + 0.1 ** 2), ""
+            justified_right = True
     left_known = L is not None
     if L is None:
         m = st.margin_near(geom["x0"], set(lids))
@@ -280,4 +311,7 @@ def estimate(page, bar: dict) -> dict | None:
             out["suffix"] = ""
     if prefix is not None:
         out["prefix"] = prefix
+    if suffix == "":
+        out["suffix"] = ""
+        out["justified_right"] = justified_right
     return out

@@ -21,6 +21,8 @@ NAME_RE = re.compile(r"name|sender|recipient|signature|signatory|attendee|\bfrom
                      r"passenger|\bpax\b|agent|attorney|lawyer|counsel|staff|employee|person|assistant|"
                      r"author|participant|caller|guest|client|associate|partner|executive|banker", re.I)
 
+CONTACT_RE = re.compile(r"contact\s+(info|information|details|data)", re.I)
+
 ATTEMPTED = ("name", "email", "email_local", "email_domain", "phone", "address")
 
 
@@ -49,6 +51,8 @@ def slot_type(role: str | None, left_text: str | None, right_text: str | None) -
         return "address"
     if PHONE_RE.search(r):
         return "phone"
+    if CONTACT_RE.search(r):
+        return "skip:contact_info"      # phone, email or address: unknown which, so not attempted as a name
     if NAME_RE.search(r):
         return "name"
     return "skip:other"

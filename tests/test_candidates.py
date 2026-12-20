@@ -210,7 +210,7 @@ def test_tiers_need_positive_llr_where_pixels_apply():
     doc = [False, False, False, False, False]
     llr = [2.0, -1.0, -5.0, -5.0, np.nan]
     off = assign_tiers(seen, ctx, doc, llr, False)
-    assert off.tolist() == [TIER_SUPPORTED, TIER_SUPPORTED, TIER_PLAUSIBLE, TIER_WIDTH, TIER_SUPPORTED]
+    assert off.tolist() == [TIER_PLAUSIBLE, TIER_PLAUSIBLE, TIER_PLAUSIBLE, TIER_WIDTH, TIER_PLAUSIBLE]  # no pixels: never supported
     on = assign_tiers(seen, ctx, doc, llr, True)
     # llr > 0 needed for supported; unscored (NaN) cannot be supported; llr < -3 caps at plausible
     assert on.tolist() == [TIER_SUPPORTED, TIER_PLAUSIBLE, TIER_PLAUSIBLE, TIER_WIDTH, TIER_PLAUSIBLE]
@@ -326,3 +326,16 @@ def test_e2e_edge_errors_only_touch_partial_edge_pixels():
     assert (d[8, 10:25] == 0).all() and (d[0:3] == 0).all()            # interior and paper untouched
     assert (np.abs(d[4, 10:25]) >= 3).all() and (np.abs(d[4, 10:25]) <= 8).all()   # top partial row offset
     assert d[8, 5] != 0 and d[8, 30] != 0                                # left/right partial columns offset
+
+
+def test_contact_info_role_is_not_a_name_slot():
+    from candidates.slots import slot_type
+    assert slot_type("Quillan Ames contact info", "Ames:", "Work:") == "skip:contact_info"
+    assert slot_type("contact person at the bank", "Attn:", None) == "name"
+
+
+def test_blanks_honour_the_estimates_suffix_and_justified_right():
+    from candidates.generate import blanks
+    est = {"left_px": 10.0, "right_px": 90.0, "prefix": "", "suffix": "", "justified_right": True}
+    assert blanks("name", "to", "Smith", est) == ("", "", None)
+    assert blanks("name", "to", "Smith", {"left_px": 10.0, "right_px": 90.0}) == (" ", " ", "S")

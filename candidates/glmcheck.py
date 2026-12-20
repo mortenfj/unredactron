@@ -264,7 +264,7 @@ def run(doc: str | None = None, limit: int | None = None, workers: int = 2, pace
     from llm.client import LLMClient
     from render.autofit import DB
     client = client or LLMClient(system=SYSTEM)
-    con = sqlite3.connect(DB, timeout=300)
+    con = sqlite3.connect(DB, timeout=300, check_same_thread=False)   # writes are serialised by wlock
     con.execute(GLM_DDL)
     con.commit()
     have = {(r[0], r[1], r[2]): (r[3], r[4]) for r in con.execute(

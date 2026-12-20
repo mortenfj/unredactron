@@ -30,3 +30,19 @@ def test_truth_tokens_mask_substrings_not_generic_parts():
     assert C.truth_tokens("jane.quillan@gmail.com") == {"jane", "quillan"}
     words = [OWord(0, "cc:", 10, 10, 30, 20, 1), OWord(1, "jquillan@x.org", 35, 10, 90, 20, 1)]
     assert "jquillan" not in C.context_text(words, [], (1, 200.0, 220.0), {"quillan"})
+
+
+def test_viewer_glm_opinion_only_when_candidates_unchanged():
+    import json
+    import sqlite3
+    from viewer import data as D
+    con = sqlite3.connect(":memory:")
+    con.row_factory = sqlite3.Row
+    con.execute(C.GLM_DDL)
+    con.execute("INSERT INTO bar_glmcheck VALUES ('s',0,1,?,?,?,?,?,?,0)",
+                (C.PROMPT_VERSION, "cand-v8", json.dumps(["ann", "bob"]), json.dumps([0.6, 0.3]), 0.1, "fits"))
+    cur = [{"text": "ann", "fits": True}, {"text": "bob", "fits": True}, {"text": "cy", "fits": False}]
+    g = D.glm_opinion(con, "s", 0, 1, cur)
+    assert g["p"] == {"ann": 0.6, "bob": 0.3} and g["none"] == 0.1
+    assert D.glm_opinion(con, "s", 0, 1, [{"text": "bob", "fits": True}, {"text": "ann", "fits": True}]) is None
+    assert D.glm_opinion(con, "s", 0, 2, cur) is None

@@ -578,3 +578,7 @@ a.morelink:hover { text-decoration: underline; }
 .enhctl output { font: 12px/1 var(--mono); min-width: 3ch; }
 #overlay .pageenh { image-rendering: pixelated; cursor: pointer; }
 .snapnote { color: var(--ink-2, #9a8f7a); font-size: 11px; }
+.glmp { color: var(--ink-2, #9a8f7a); font-variant-numeric: tabular-nums; }
+.glmbox { margin-top: 10px; border-left: 2px dashed var(--ink-2, #9a8f7a); padding-left: 8px; }
+.glmwhy { font-style: italic; font-size: 12px; color: var(--ink-2, #9a8f7a); margin: 4px 0; }
+.st.warn { color: #c9a24a; border-color: #c9a24a80; }

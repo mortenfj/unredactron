@@ -10,6 +10,11 @@ bars, truth known; tune half for choices, held half once). There, every other vi
 hidden text's tokens on the page is masked too, since real documents usually redact a person everywhere.
 
     uv run python -m candidates.glmcheck eval --tag _re --split tune --n 60
+    uv run python -m candidates.glmcheck run              # cleared bars -> table bar_glmcheck (viewer, info only)
+
+Held-out result (pixels-v2 self-test): names 65.7% -> 71.4% top-1 when combined with the generator order,
+emails worse (72% -> 44%). So `run` stores the opinion for the viewer as information only: it never enters
+ranking or trust tiers.
 """
 from __future__ import annotations
 
@@ -30,6 +35,7 @@ PROMPT_VERSION = "glmcheck-1"   # masking v2: substrings
 K = 10                 # candidates shown per bar
 CONTEXT_LINES = 8      # lines above and below the target line
 MAX_CHARS = 3000
+RUN_SLOTS = ("name", "name_upper", "email", "email_local")   # measured on these only; phones/addresses: no
 
 SYSTEM = ("You check candidate fillers for one redaction in a publicly released document. Judge only from "
           "the visible text you are given. Reply with strict JSON only.")
@@ -219,6 +225,87 @@ def evaluate(tag: str = "_re", split: str = "tune", n: int = 60, workers: int = 
     return out
 
 
+# ------------------------------------------------------------------------------ production (info only)
+GLM_DDL = """CREATE TABLE IF NOT EXISTS bar_glmcheck (
+    doc_sha256 TEXT, page_no INTEGER, idx INTEGER, prompt_version TEXT, cand_method TEXT,
+    cands TEXT, p TEXT, p_none REAL, why TEXT, created REAL,
+    PRIMARY KEY (doc_sha256, page_no, idx))"""
+
+
+def production_items(con: sqlite3.Connection, doc: str | None = None, min_fit: int = 2) -> list[dict]:
+    """Cleared bars with at least `min_fit` fitting candidates: context and the top K fitting ones
+    in the stored (generator) order. Victim, uncertain and staff bars are never selected."""
+    from render.autofit import load_db_page
+    bars = {(b["doc_sha256"], b["page_no"], b["idx"]): b for b in G.cleared_bars(con, doc)}
+    rows = con.execute("SELECT doc_sha256, page_no, idx, slot, method, candidates FROM bar_candidates "
+                       "WHERE status = 'ok' AND n_fit >= ? ORDER BY doc_sha256, page_no, idx", (min_fit,)).fetchall()
+    out, page_key, page = [], None, None
+    for sha, pno, idx, slot, method, cj in rows:
+        b = bars.get((sha, pno, idx))
+        if b is None or b["line_id"] is None or slot not in RUN_SLOTS:
+            continue
+        try:
+            cands = [c["text"] for c in json.loads(cj or "[]") if isinstance(c, dict) and c.get("fits")][:K]
+        except (ValueError, KeyError):
+            continue
+        if len(cands) < min_fit:
+            continue
+        if page_key != (sha, pno):
+            page_key, page = (sha, pno), load_db_page(con, sha, pno)
+        ctx = context_text(page.words, page.bars, (int(b["line_id"]), float(b["x"]), float(b["x"] + b["w"])))
+        out.append({"key": (sha, pno, idx), "slot": slot, "method": method, "context": ctx, "cands": cands})
+    return out
+
+
+def run(doc: str | None = None, limit: int | None = None, workers: int = 2, pace: float = 6.0,
+        redo: bool = False, client=None) -> dict:
+    """GLM context opinion for cleared bars -> bar_glmcheck. Skips bars already checked with the same
+    prompt version and the same candidate list (unless redo)."""
+    from llm.client import LLMClient
+    from render.autofit import DB
+    client = client or LLMClient(system=SYSTEM)
+    con = sqlite3.connect(DB, timeout=300)
+    con.execute(GLM_DDL)
+    con.commit()
+    have = {(r[0], r[1], r[2]): (r[3], r[4]) for r in con.execute(
+        "SELECT doc_sha256, page_no, idx, prompt_version, cands FROM bar_glmcheck")}
+    items = [it for it in production_items(con, doc)
+             if redo or have.get(it["key"]) != (PROMPT_VERSION, json.dumps(it["cands"]))]
+    if limit:
+        items = items[:limit]
+    lock, last, wlock = threading.Lock(), [0.0], threading.Lock()
+    n_ok = n_fail = 0
+
+    def call(it):
+        nonlocal n_ok, n_fail
+        with lock:
+            wait = last[0] + pace - time.monotonic()
+            if wait > 0:
+                time.sleep(wait)
+            last[0] = time.monotonic()
+        try:
+            res = client.run(build_prompt(it["context"], it["slot"], it["cands"]), SCHEMA)
+            pr = parse(res.data, len(it["cands"]))
+            why = str(res.data.get("why", ""))[:300] if isinstance(res.data, dict) else ""
+        except Exception:  # noqa: BLE001
+            pr, why = None, ""
+        with wlock:
+            if pr is None:
+                n_fail += 1
+                return
+            p, none = pr
+            con.execute("INSERT OR REPLACE INTO bar_glmcheck VALUES (?,?,?,?,?,?,?,?,?,?)",
+                        (*it["key"], PROMPT_VERSION, it["method"], json.dumps(it["cands"]),
+                         json.dumps([round(float(x), 4) for x in p]), round(float(none), 4), why, time.time()))
+            con.commit()
+            n_ok += 1
+
+    with ThreadPoolExecutor(workers) as ex:
+        list(ex.map(call, items))
+    con.close()
+    return {"selected": len(items), "stored": n_ok, "failed": n_fail, "stats": client.stats}
+
+
 def main(argv=None) -> None:
     ap = argparse.ArgumentParser(prog="python -m candidates.glmcheck")
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -228,8 +315,17 @@ def main(argv=None) -> None:
     e.add_argument("--n", type=int, default=60)
     e.add_argument("--workers", type=int, default=2)
     e.add_argument("--pace", type=float, default=6.0, help="min seconds between call starts")
+    r = sub.add_parser("run", help="cleared bars -> bar_glmcheck (viewer, information only)")
+    r.add_argument("--doc")
+    r.add_argument("--limit", type=int)
+    r.add_argument("--workers", type=int, default=2)
+    r.add_argument("--pace", type=float, default=6.0)
+    r.add_argument("--redo", action="store_true")
     a = ap.parse_args(argv)
-    print(json.dumps(evaluate(a.tag, a.split, a.n, a.workers, a.pace), indent=1))
+    if a.cmd == "eval":
+        print(json.dumps(evaluate(a.tag, a.split, a.n, a.workers, a.pace), indent=1))
+    else:
+        print(json.dumps(run(a.doc, a.limit, a.workers, a.pace, a.redo), indent=1))
 
 
 if __name__ == "__main__":

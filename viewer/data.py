@@ -438,6 +438,26 @@ def _json_obj(v) -> dict:
     return o if isinstance(o, dict) else {}
 
 
+def glm_opinion(con, sha: str, page_no: int, idx: int, cands: list[dict]) -> dict | None:
+    """GLM context opinion (candidates.glmcheck run) for a cleared bar, only when it was given exactly
+    the current top fitting candidates. Information only: never part of ranking or trust tiers."""
+    if "bar_glmcheck" not in _tables(con):
+        return None
+    r = con.execute("SELECT cands, p, p_none, why, prompt_version FROM bar_glmcheck "
+                    "WHERE doc_sha256=? AND page_no=? AND idx=?", (sha, page_no, idx)).fetchone()
+    if r is None:
+        return None
+    try:
+        shown, p = json.loads(r["cands"]), json.loads(r["p"])
+    except (TypeError, ValueError):
+        return None
+    fitting = [c.get("text") for c in cands if c.get("fits")][:len(shown)]
+    if fitting != shown or len(p) != len(shown):
+        return None                                   # stale: candidates changed since the check
+    return {"p": dict(zip(shown, p)), "none": r["p_none"], "why": r["why"] or "",
+            "prompt_version": r["prompt_version"]}
+
+
 def bar_candidates(con, sha: str, page_no: int, idx: int) -> dict | None:
     """The candidate row of one cleared bar, or None (restricted, unclassified or no row)."""
     if not _has_candidates(con):
@@ -486,6 +506,7 @@ def bar_candidates(con, sha: str, page_no: int, idx: int) -> dict | None:
         "left_px": r["left_px"] if "left_px" in keys else None,
         "right_px": r["right_px"] if "right_px" in keys else None,
         "candidates": out_c, "extra_scores": extra,
+        "glm": glm_opinion(con, sha, page_no, idx, out_c),
     }
 
 

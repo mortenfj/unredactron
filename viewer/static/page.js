@@ -265,13 +265,16 @@ function renderCandidates(sec, ov) {
   // list
   const extra = d.extra_scores || [];
   const t = el('table', { class: 'list cl' });
-  t.append(el('tr', {}, ...['#', 'text', 'trust', 'pixels', 'err px', 'ctx', 'page', 'docs', ...extra, 'fits', 'prior', 'source']
-    .map(h => el('th', {}, h))));
+  const glm = d.glm;
+  t.append(el('tr', {}, ...['#', 'text', 'trust', 'pixels', ...(glm ? ['GLM'] : []), 'err px', 'ctx', 'page', 'docs', ...extra, 'fits', 'prior', 'source']
+    .map(h => el('th', h === 'GLM' ? { title: 'GLM context opinion: information only, not evidence' } : {}, h))));
   list.forEach((c, k) => {
     const tr = el('tr', { class: c.fits ? '' : 'nofit' },
       el('td', {}, c.rank), el('td', { class: 'cand' }, c.text),
       el('td', {}, el('span', { class: 'evl t-' + (c.evidence_tier || 'width_only') + (c.fits ? '' : ' no') }, c.evidence_label)),
       llrCell(c.loglik_ratio),
+      ...(glm ? [el('td', { class: 'glmp', title: 'GLM: chance this fits the visible context (information only)' },
+        glm.p[c.text] === undefined ? '' : Math.round(100 * glm.p[c.text]) + '%')] : []),
       el('td', {}, fmt(c.err, 2)),
       el('td', { title: 'belongs to a person named on this line (or the gate role)' }, c.context_person ? '●' : ''),
       el('td', { title: 'its person is named in the visible text of this page' }, c.person_on_page ? '●' : ''),
@@ -292,6 +295,15 @@ function renderCandidates(sec, ov) {
     el('p', { class: 'cap' }, 'Ranked: trust level first, then a person named on the line, then how many corpus ' +
       'documents contain the text, then prior, then width error. "Fits (width only)" means the text has the right ' +
       'width and nothing more.'));
+  if (glm) {
+    box.append(el('div', { class: 'glmbox' },
+      el('h3', {}, 'GLM context opinion', el('span', { class: 'st warn' }, 'information only')),
+      el('p', { class: 'cap' }, 'GLM read the visible text around this bar (no pixels, no widths) and rated the top ' +
+        Object.keys(glm.p).length + ' fitting candidates. None of them: ' + Math.round(100 * glm.none) + '%. ' +
+        'Not used in ranking or trust levels. On the self-test it helped names a little (66% to 71% right at rank 1) ' +
+        'and hurt emails (72% to 44%); when it was confident it was right about 4 times in 5.'),
+      glm.why ? el('p', { class: 'glmwhy' }, '“' + glm.why + '”') : ''));
+  }
   if (cand.img) candShow(0);
   else cand.rows[0].classList.add('on');
   return box;

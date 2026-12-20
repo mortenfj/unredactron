@@ -290,3 +290,39 @@ def test_doubled_token_runs_and_name_garble_rule():
     assert "garbled" in A.flags("Ann Lee Ann Lee", "name", {"n_docs": 2})
     assert "garbled" in A.flags("Quimbyquimby", "name", {"n_docs": 2})
     assert "garbled" not in A.flags("Rolando Rolandez Pell", "name", {"n_docs": 2})   # shared prefix, two names
+
+
+def test_e2e_bar_fractional_rows_and_ingest_box():
+    import numpy as np
+    from candidates import e2e
+    g = np.full((20, 40), 255, np.uint8)
+    out = e2e.paint_bar(g, 5.0, 30.0, 4.4, 12.6)
+    assert out[8, 10] == 0 and out[2, 10] == 255
+    assert 100 < out[4, 10] < 180            # row 4 is 60% covered
+    assert 100 < out[12, 10] < 180           # row 12 is 60% covered
+    assert e2e.ingest_rows(4.4, 12.6) == (5, 12)
+    old = e2e.BAR_STYLE
+    try:
+        e2e.BAR_STYLE = "ink"
+        assert e2e.bar_rows("times", 16.0, 50, (38, 54)) == (37, 55)
+        e2e.BAR_STYLE = "line_box"
+        y0, y1 = e2e.bar_rows("times", 16.0, 50, (38, 54))
+        assert 35.5 < y0 < 36.5 and 53.0 <= y1 < 53.6      # Times line box: ~14.2 px up, ~3.4 px down
+    finally:
+        e2e.BAR_STYLE = old
+
+
+def test_e2e_edge_errors_only_touch_partial_edge_pixels():
+    import numpy as np
+    from candidates import e2e
+    g = e2e.paint_bar(np.full((20, 40), 255, np.uint8), 5.3, 30.6, 4.4, 12.6)
+    old_p = e2e.EDGE_ERR_P
+    try:
+        e2e.EDGE_ERR_P = 1.0
+        out = e2e.edge_errors(g, 5.3, 30.6, 4.4, 12.6, seed=3)
+    finally:
+        e2e.EDGE_ERR_P = old_p
+    d = out.astype(int) - g.astype(int)
+    assert (d[8, 10:25] == 0).all() and (d[0:3] == 0).all()            # interior and paper untouched
+    assert (np.abs(d[4, 10:25]) >= 3).all() and (np.abs(d[4, 10:25]) <= 8).all()   # top partial row offset
+    assert d[8, 5] != 0 and d[8, 30] != 0                                # left/right partial columns offset

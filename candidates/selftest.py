@@ -281,10 +281,20 @@ def main(argv=None) -> None:
     ap.add_argument("--summarize", action="store_true", help="e2e: merge shard rows and print the report")
     ap.add_argument("--n-rerank", type=int, help="e2e: pixel-scored nearest fits per bar")
     ap.add_argument("--tag", default="", help="e2e: row file tag")
+    ap.add_argument("--bar-style", choices=["line_box", "ink"], default="line_box",
+                    help="e2e: bars on the font line box like real bars (tips show), or whole rows past the ink")
+    ap.add_argument("--edge-style", choices=["real", "model"], default="real",
+                    help="e2e: bar edge pixels off by a few levels as measured on real bars, or exactly as modelled")
+    ap.add_argument("--sigma-edge", type=float, help="e2e: pixel scorer sd for partly covered pixels (default: off)")
     a = ap.parse_args(argv)
     if a.e2e:
         from . import e2e
         from .generate import N_RERANK
+        e2e.BAR_STYLE = a.bar_style
+        e2e.EDGE_STYLE = a.edge_style
+        if a.sigma_edge is not None:
+            from evidence import pixels as PX
+            PX.DEFAULT_NOISE.sigma_edge = a.sigma_edge
         if not a.summarize:
             i, k = (int(x) for x in a.shard.split("/"))
             e2e.run(a.n, a.seed, (i, k), n_rerank=a.n_rerank or N_RERANK, tag=a.tag)

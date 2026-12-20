@@ -359,6 +359,9 @@ def rank_bar(bar: dict, page, slot: str, view=None, flank: bool = True, pixels: 
                    pixel_context_quality=res.get("quality"), secs=round(time.time() - t1, 2))
         if res["status"] == "ok":
             by_text = {r["text"]: r for r in res["candidates"]}
+            if PX.DIAG:
+                pix["hist_by_text"] = {t: r.get("hist") for t, r in by_text.items()}
+                pix["baseline_hists"] = res.get("baseline_hists")
             for j in sel:
                 r = by_text.get(pl.words[fit[j]])
                 if r is not None and r["loglik_ratio"] is not None:

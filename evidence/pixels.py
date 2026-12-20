@@ -65,10 +65,20 @@ class NoiseModel:
     sigma: float = 0.5
     eps: float = 7e-4
     temperature: float = 2.0
+    # sd for pixels the bar partly covers (EDGE_B_LO < B < CORE_B). None: same as sigma (pixels-v1). Real
+    # bars are not rasterised exactly as modelled: their edge pixels stray by a few levels, which a 0.5
+    # sd reads as decisive evidence about the hidden glyphs.
+    sigma_edge: float | None = None
 
-    def logpdf(self, r: np.ndarray) -> np.ndarray:
-        g = (1.0 - self.eps) * np.exp(-0.5 * (r / self.sigma) ** 2) / (self.sigma * math.sqrt(2 * math.pi))
+    def logpdf(self, r: np.ndarray, partial: np.ndarray | None = None) -> np.ndarray:
+        sd = self.sigma
+        if self.sigma_edge is not None and partial is not None:
+            sd = np.where(partial, self.sigma_edge, self.sigma)
+        g = (1.0 - self.eps) * np.exp(-0.5 * (r / sd) ** 2) / (sd * math.sqrt(2 * math.pi))
         return np.log(g + self.eps / 256.0)
+
+
+EDGE_B_LO = 0.02         # bar coverage above which a pixel counts as an edge pixel (noise.sigma_edge)
 
 
 # Benchmark dev split (evidence/bench.py): residuals of the true text at its best start are 0 for
@@ -218,6 +228,43 @@ class Scene:
     def n_px(self) -> int:
         return int(self.mask.sum())
 
+    def regions(self) -> np.ndarray:
+        """Per window pixel: 0 = top/bottom edge strips (rows past or partly past the bar's top/bottom,
+        within its x-span), 1 = side strips (columns past or partly past its left/right edge), -1 = core."""
+        if getattr(self, "_regions", None) is None:
+            h, w = self.obs.shape
+            yc = self.wy0 + np.arange(h)[:, None] + 0.5
+            xc = self.wx0 + np.arange(w)[None, :] + 0.5
+            g = self.geom
+            out_y = (yc - 0.5 < g["y0"]) | (yc + 0.5 > g["y1"])
+            out_x = (xc - 0.5 < g["x0"]) | (xc + 0.5 > g["x1"])
+            reg = np.full((h, w), -1, np.int8)
+            out_x, out_y = np.broadcast_to(out_x, (h, w)), np.broadcast_to(out_y, (h, w))
+            reg[out_x] = 1
+            reg[out_y & ~out_x] = 0
+            object.__setattr__(self, "_regions", reg)
+        return self._regions
+
+
+# Diagnostics (e2e self-test only): per candidate at its best start, histograms of |observed - predicted|
+# over compared pixels, by region (top/bottom strips, side strips) x (fully visible, partly covered: B >
+# EDGE_B_LO), so noise models and region
+# weights can be compared offline. Off in production.
+DIAG = False
+HIST_EDGES = np.array([0.5, 1.5, 2.5, 4.5, 8.5, 16.5, 32.5, 64.5])     # 9 bins: 0, 1, 2, 3-4, ..., >64
+
+
+def residual_hist(scene: "Scene", hid, start: float) -> list[list[int]]:
+    r = np.abs(scene.obs - predict(scene, hid, start))
+    reg = scene.regions()
+    part = scene.B > EDGE_B_LO
+    out = []
+    for p in (False, True):              # [rows visible, sides visible, rows partial, sides partial]
+        for k in (0, 1):
+            m = scene.mask & (reg == k) & (part == p)
+            out.append(np.bincount(np.searchsorted(HIST_EDGES, r[m]), minlength=9).astype(int).tolist())
+    return out
+
 
 def make_scene(gray: np.ndarray, bar: dict, ctx: LineContext, geom: dict | None = None) -> Scene:
     if geom is None:
@@ -293,6 +340,7 @@ def loglik_curve(scene: Scene, hid: Hidden, noise: NoiseModel, sigma: float | No
     q = scene.ctx.spec.subpixel
     m = scene.mask
     obs = scene.obs[m]
+    partial = scene.B[m] > EDGE_B_LO
     ll = np.empty(len(starts))
     seen: dict = {}
     for i, s in enumerate(starts):
@@ -300,7 +348,7 @@ def loglik_curve(scene: Scene, hid: Hidden, noise: NoiseModel, sigma: float | No
         v = seen.get(key)
         if v is None:
             pred = predict(scene, hid, s)
-            v = seen[key] = float(noise.logpdf(obs - pred[m]).sum())
+            v = seen[key] = float(noise.logpdf(obs - pred[m], partial).sum())
         ll[i] = v
     return starts, ll, lp
 
@@ -311,8 +359,11 @@ def score_text(scene: Scene, text: str, noise: NoiseModel = DEFAULT_NOISE, sigma
     post = ll + lp
     j = int(np.argmax(post))
     an = anchors(scene.ctx, hid, scene.geom)
-    return {"loglik": float(np.logaddexp.reduce(post)), "best_start": float(starts[j]),
-            "best_offset_px": float(starts[j] - an[0]), "max_loglik": float(ll[j]), "width": hid.width}
+    out = {"loglik": float(np.logaddexp.reduce(post)), "best_start": float(starts[j]),
+           "best_offset_px": float(starts[j] - an[0]), "max_loglik": float(ll[j]), "width": hid.width}
+    if DIAG:
+        out["hist"] = residual_hist(scene, hid, float(starts[j]))
+    return out
 
 
 # --------------------------------------------------------------------------- baseline
@@ -381,9 +432,12 @@ def score_scene(scene: Scene, candidates: list[str], prefix: str = "", suffix: s
             wmed = float(np.median([r["width"] for r in res]))
             rs += random_strings(candidates, wmed, scene.ctx.spec, prefix, suffix, n_baseline - len(rs),
                                  seed + 1, tol=0.6, right_char=scene.ctx.right_char)
-        bl = [score_text(scene, prefix + s + suffix, noise, sigma)["loglik"] for s in rs]
+        bres = [score_text(scene, prefix + s + suffix, noise, sigma) for s in rs]
+        bl = [b["loglik"] for b in bres]
         if bl:
             base = {"n": len(bl), "loglik": _logmeanexp(bl), "sd": float(np.std(bl)), "lls": bl, "strings": rs}
+            if DIAG:
+                base["hists"] = [b["hist"] for b in bres]
     for r in res:
         raw = r["loglik"] - base["loglik"] if base["loglik"] is not None else None
         r["loglik_ratio_raw"] = raw
@@ -412,6 +466,8 @@ def score_candidates(page_gray: np.ndarray, bar: dict, est: dict, candidates: li
     for r in out["candidates"]:
         r["n_px"] = out["n_px"]
         r["baseline_n"] = out["baseline"]["n"]
+        if DIAG:
+            r["baseline_hists"] = out["baseline"].get("hists")
     return out["candidates"]
 
 
@@ -571,8 +627,12 @@ def rerank(page, bar: dict, est: dict, cands: list[str], width_err, prefix: str 
             "best_offset_px": round(float(r["best_offset_px"]), 4), "score": round(float(s), 3),
             "posterior": round(float(p), 5)}
            for t, e, v, r, s, p in zip(top, err[order], llr, res, comb, post)]
+    if DIAG:
+        for o, r in zip(out, res):
+            o["hist"] = r.get("hist")
     out.sort(key=lambda d: -d["score"])
     from render.autofit import FONT_NAME
     return {"status": "ok", "method": METHOD, "n_px": res[0]["n_px"] if res else 0, "quality": ctx.quality,
+            **({"baseline_hists": res[0].get("baseline_hists")} if DIAG and res else {}),
             "font": FONT_NAME.get(ctx.spec.path),
             "baseline_source": ctx.baseline_source, "candidates": out}

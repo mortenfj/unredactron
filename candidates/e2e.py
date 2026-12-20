@@ -158,7 +158,8 @@ def sample_names(lines, n: int, seed: int, ex_docs: set, ex_pages: set, bars: di
         span = ws[j:k]
         out.append({"kind": "name", "sha": sha, "page": pg, "line_id": lid, "run_quality": q,
                     "truth": " ".join(w["text"] for w in span), "hidden": [w["idx"] for w in span],
-                    "pen0": span[0]["pen0"], "pen1": span[-1]["pen1"], "n_tokens": k - j})
+                    "pen0": span[0]["pen0"], "pen1": span[-1]["pen1"], "n_tokens": k - j,
+                    "font": span[0]["font"], "size_px": span[0]["size_px"], "baseline": span[0]["baseline"]})
         used.add((sha, pg))
         per_doc[sha] += 1
         got[q] += 1
@@ -227,20 +228,88 @@ def sample(con, n: int, seed: int) -> list[dict]:
 
 
 # ------------------------------------------------------------------------------------- page edits
-def paint_bar(gray: np.ndarray, x0f: float, x1f: float, y0: int, y1: int, q: int | None = None) -> np.ndarray:
-    """Solid black bar [x0f, x1f) x rows y0..y1-1, anti-aliased as MuPDF rasterises a filled rectangle:
-    a column's coverage is the share of its q sample positions (i + k/q, k = 0..q-1; q = gap.bars.QX)
-    inside the rectangle, and the paper keeps the rest (gray * (1 - coverage))."""
-    from gap.bars import QX
+def _cover(i: int, lo: float, hi: float, q: int) -> float:
+    pos = i + np.arange(q) / q
+    return float(((pos >= lo) & (pos < hi)).mean())
+
+
+def paint_bar(gray: np.ndarray, x0f: float, x1f: float, y0, y1, q: int | None = None) -> np.ndarray:
+    """Solid black bar [x0f, x1f) x [y0, y1), anti-aliased as MuPDF rasterises a filled rectangle: a pixel's
+    coverage is the share of its sample positions (i + k/q; q = gap.bars.QX across, QY down) inside the
+    rectangle, and the paper keeps the rest (gray * (1 - coverage)). Integer y0/y1 give whole rows."""
+    from gap.bars import QX, QY
     q = q or QX
     g = gray.astype(np.float64)
+    ry = [(j, _cover(j, y0, y1, QY)) for j in range(max(0, int(np.floor(y0))), min(g.shape[0], int(np.ceil(y1)) + 1))]
+    ry = [(j, c) for j, c in ry if c > 0]
     a, b = int(np.floor(x0f)), int(np.ceil(x1f))
     for i in range(max(0, a), min(g.shape[1], b + 1)):
-        pos = i + np.arange(q) / q
-        c = float(((pos >= x0f) & (pos < x1f)).mean())
-        if c > 0:
-            g[y0:y1, i] *= 1.0 - c
+        cx = _cover(i, x0f, x1f, q)
+        if cx > 0:
+            for j, cy in ry:
+                g[j, i] *= 1.0 - cx * cy
     return np.clip(np.round(g), 0, 255).astype(np.uint8)
+
+
+# Real bars on exact-fit lines cover the font's line box: top at 0.998 x ascent above the baseline,
+# bottom at 0.989 x descent below it (medians over cleared bars, bar_gap; 5-95%: 0.96-1.11 / 0.99-2.3),
+# so descender and ascender tips that reach past the box show in the half-covered edge rows.
+# "ink" is the earlier style: whole rows one past the ink (nothing peeks out vertically).
+BAR_STYLE = "line_box"
+LINE_BOX_TOP, LINE_BOX_BOTTOM = 0.998, 0.989
+INTERIOR_COVER = 0.85      # ingest: a row/column counts as bar interior when darker than DARK_T (~85% covered)
+
+
+# Real bar edges are not rasterised exactly as modelled: over ink-free edge pixels of cleared bars on
+# exact/good fits, 67% match to the level and the rest are off by 3-8 levels (none more; rms 2.7), while
+# fully visible ink-free pixels always match. "real" edges reproduce that: each edge independently, with
+# probability EDGE_ERR_P, has its partly covered pixels offset by +-3..8 levels along its length.
+EDGE_STYLE = "real"
+EDGE_ERR_P = 0.33
+EDGE_ERR_LEVELS = (3, 8)
+
+
+def edge_errors(gray: np.ndarray, x0f: float, x1f: float, y0: float, y1: float, seed: int) -> np.ndarray:
+    if EDGE_STYLE != "real":
+        return gray
+    from gap.bars import QX, QY
+    rng = np.random.default_rng(seed)
+    g = gray.astype(np.float64)
+    H, W = g.shape
+    xs = range(max(0, int(np.floor(x0f))), min(W, int(np.ceil(x1f)) + 1))
+    ys = range(max(0, int(np.floor(y0))), min(H, int(np.ceil(y1)) + 1))
+    cx = {i: _cover(i, x0f, x1f, QX) for i in xs}
+    cy = {j: _cover(j, y0, y1, QY) for j in ys}
+    part = lambda c: 0.02 < c < 0.995                           # noqa: E731
+    edges = {"left": [(j, i) for i in xs if part(cx[i]) and i < (x0f + x1f) / 2 for j in ys if cy[j] > 0.02],
+             "right": [(j, i) for i in xs if part(cx[i]) and i >= (x0f + x1f) / 2 for j in ys if cy[j] > 0.02],
+             "top": [(j, i) for j in ys if part(cy[j]) and j < (y0 + y1) / 2 for i in xs if cx[i] > 0.02],
+             "bottom": [(j, i) for j in ys if part(cy[j]) and j >= (y0 + y1) / 2 for i in xs if cx[i] > 0.02]}
+    for name in ("left", "right", "top", "bottom"):
+        if rng.random() < EDGE_ERR_P and edges[name]:
+            off = float(rng.integers(EDGE_ERR_LEVELS[0], EDGE_ERR_LEVELS[1] + 1)) * (1 if rng.random() < 0.5 else -1)
+            for j, i in edges[name]:
+                g[j, i] += off
+    return np.clip(np.round(g), 0, 255).astype(np.uint8)
+
+
+def bar_rows(font: str, size: float, base: float, ink_rows: tuple[int, int]) -> tuple[float, float]:
+    """(y0, y1) of the bar to paint: the line box (fractional) or, for style 'ink', whole rows around the ink."""
+    if BAR_STYLE == "ink":
+        return ink_rows[0] - 1, ink_rows[1] + 1
+    from gap.model import font_vmetrics
+    from render.autofit import FONTS
+    asc, desc = font_vmetrics(FONTS[font], float(size))
+    y0, y1 = base - LINE_BOX_TOP * asc, base + LINE_BOX_BOTTOM * desc
+    # a loose fit can misplace the box: never leave more than a 1 px tip of the ink uncovered
+    return min(y0, ink_rows[0] + 1.0), max(y1, ink_rows[1] - 1.0)
+
+
+def ingest_rows(y0: float, y1: float) -> tuple[int, int]:
+    """Rows ingest would record as the bar: those covered at least INTERIOR_COVER."""
+    from gap.bars import QY
+    rows = [j for j in range(int(np.floor(y0)), int(np.ceil(y1)) + 1) if _cover(j, y0, y1, QY) >= INTERIOR_COVER]
+    return (rows[0], rows[-1] + 1) if rows else (int(round(y0)), int(round(y1)))
 
 
 def _ink_rows(gray: np.ndarray, x0: float, x1: float, y0: int, y1: int) -> tuple[int, int] | None:
@@ -265,10 +334,10 @@ def hide_name(page, t: dict):
     x0f, x1f = float(t["pen0"]), float(t["pen1"])
     if t["run_quality"] in ("fair", "poor"):     # loose fit: the bar must still cover the ink
         x0f, x1f = min(x0f, float(ink0)), max(x1f, float(ink1))
-    y0, y1 = y0w + int(rows[0]) - 1, y0w + int(rows[-1]) + 2
-    gray = paint_bar(page.gray, x0f, x1f, y0, y1)
+    y0, y1 = bar_rows(t["font"], t["size_px"], t["baseline"], (y0w + int(rows[0]), y0w + int(rows[-1]) + 1))
+    gray = edge_errors(paint_bar(page.gray, x0f, x1f, y0, y1), x0f, x1f, y0, y1, int(t.get("sid", 0)))
     words = [w for w in page.words if w.idx not in hid]
-    return gray, words, x0f, x1f, y0, y1
+    return (gray, words, x0f, x1f) + ingest_rows(y0, y1)
 
 
 def draw_email(page, t: dict):
@@ -301,8 +370,8 @@ def draw_email(page, t: dict):
     rows = _ink_rows(gray, x0f, x1f, ya, yb)
     if rows is None:
         return None
-    y0, y1 = rows[0] - 1, rows[1] + 1
-    gray = paint_bar(gray, x0f, x1f, y0, y1)
+    y0, y1 = bar_rows(t["font"], size, base, rows)
+    gray = edge_errors(paint_bar(gray, x0f, x1f, y0, y1), x0f, x1f, y0, y1, int(t.get("sid", 0)))
     # OCR words: the display name's tokens, optionally '<' and '>' as separate words
     keep = [w for w in page.words if w.idx not in hid]
     nxt = max([w.idx for w in page.words] + [0]) + 1
@@ -317,7 +386,7 @@ def draw_email(page, t: dict):
         if t["ocr_brackets"]:
             new.append(OWord(nxt + len(new), "<", float(pens[a - 1]), yw0, float(pens[a]), yw1, t["line_id"]))
             new.append(OWord(nxt + len(new), ">", float(pens[b]), yw0, float(pens[b + 1]), yw1, t["line_id"]))
-    return gray, keep + new, x0f, x1f, y0, y1
+    return (gray, keep + new, x0f, x1f) + ingest_rows(y0, y1)
 
 
 # --------------------------------------------------------------------------------------- one sample
@@ -336,7 +405,8 @@ def _view(slot: str, doc: str):
 def run_sample(con, t: dict, n_rerank: int = G.N_RERANK) -> tuple[dict, pd.DataFrame | None]:
     page = load_db_page(con, t["sha"], t["page"])
     row = {k: t[k] for k in ("sid", "kind", "split", "run_quality", "n_tokens")}
-    row.update(doc_hash=hashlib.sha256(t["sha"].encode()).hexdigest()[:12], ok=False)
+    row.update(doc_hash=hashlib.sha256(t["sha"].encode()).hexdigest()[:12], ok=False, bar_style=BAR_STYLE,
+               edge_style=EDGE_STYLE)
     edit = hide_name(page, t) if t["kind"] == "name" else draw_email(page, t)
     if edit is None:
         row["fail"] = "edit"
@@ -391,6 +461,10 @@ def run_sample(con, t: dict, n_rerank: int = G.N_RERANK) -> tuple[dict, pd.DataF
                           "prior": rk.prior[rk.fit], "in_ctx": rk.in_ctx, "in_doc": rk.in_doc, "llr": rk.llr,
                           "offset": rk.offset, "truth": rk.fit == (ti if ti is not None else -1)})
     feats["llr_prod"] = feats.llr
+    feats["text"] = [rk.pl.words[i] for i in rk.fit]       # pool entries (visible-text self-test only)
+    hb = rk.pixel.get("hist_by_text") or {}
+    feats["hist"] = [json.dumps(hb.get(rk.pl.words[i])) if rk.pl.words[i] in hb else None for i in rk.fit]
+    row["baseline_hists"] = json.dumps(rk.pixel.get("baseline_hists"))
     if row["truth_fits"]:
         k = int(np.flatnonzero(rk.fit == ti)[0])
         wr = int((np.abs(rk.err[rk.fit]) < abs(tw)).sum()) + 1
@@ -474,6 +548,8 @@ def summarize(rows: pd.DataFrame, feats: pd.DataFrame, weights: dict | None = No
 # -------------------------------------------------------------------------------------------- main
 def run(n: int = 300, seed: int = 7, shard: tuple[int, int] = (0, 1), db=DB, n_rerank: int = G.N_RERANK,
         tag: str = "") -> None:
+    from evidence import pixels as PX
+    PX.DIAG = True          # residual histograms per scored candidate, for offline noise-model work
     con = sqlite3.connect(f"file:{db}?mode=ro", uri=True, timeout=300)
     con.execute("PRAGMA busy_timeout = 300000")
     targets = sample(con, n, seed)

@@ -7,6 +7,7 @@ import sqlite3
 import threading
 import urllib.error
 import urllib.request
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -412,7 +413,8 @@ def test_candidates_page(cand_server):
     assert js[0] == 200
 
 
-def test_candidates_top_hidden_when_ambiguous(tmp_path):
+def test_candidates_top_shown_when_ambiguous(tmp_path):
+    """List page: the stored top candidate is always shown; ambiguity is marked next to it."""
     db = tmp_path / "c.db"
     _make_cand_db(db)
     con = sqlite3.connect(db)
@@ -420,7 +422,10 @@ def test_candidates_top_hidden_when_ambiguous(tmp_path):
     con.commit()
     con.close()
     con = data.connect_ro(db)
-    assert data.candidate_bars(con)[0]["top"] is None
+    top = data.candidate_bars(con)[0]
+    assert top["top"] == "Harold Quimby" and top["top_ambiguous"] is True
+    html = vapp.render_candidates(con)
+    assert "Harold Quimby" in html and "1 of 21" in html and not _leaks(html.encode())
     con.close()
 
 
@@ -441,10 +446,19 @@ def test_candidate_trust_tiers():
     assert _evidence({"fits": False, "tier": "near_miss"}) == "Does not fit"
 
 
-def test_candidate_pixel_fields_known():
-    """Pixel evidence fields are shown in their own column, not as raw extra scores."""
+# Stored candidate keys the panel shows in a named column (viewer/static/page.js renderCandidates). Every key in
+# CAND_KNOWN_KEYS must be here or in CAND_INTERNAL_KEYS, so no finding is silently dropped from the table.
+CAND_COLUMN_KEYS = {"text", "tier", "score", "loglik_ratio", "posterior", "best_offset_px", "err", "context_person",
+                    "person_on_page", "n_docs", "person", "fits", "prior", "source"}
+CAND_INTERNAL_KEYS = {"evidence"}   # legacy name of tier (pre cand-v4 rows), shown through the trust column
+
+
+def test_candidate_known_keys_all_have_columns():
     from viewer.data import CAND_KNOWN_KEYS
-    assert {"loglik_ratio", "best_offset_px", "posterior"} <= CAND_KNOWN_KEYS
+    assert CAND_KNOWN_KEYS <= CAND_COLUMN_KEYS | CAND_INTERNAL_KEYS
+    js = (Path(vapp.__file__).parent / "static" / "page.js").read_text()
+    for k in CAND_COLUMN_KEYS - {"text", "tier", "fits", "context_person", "person_on_page"}:
+        assert f"c.{k}" in js, k
 
 
 def test_draw_size_measured_from_visible_words_on_untrusted_fit():
@@ -467,6 +481,8 @@ def test_draw_size_measured_from_visible_words_on_untrusted_fit():
 
 
 def test_placement_keeps_drawn_ink_inside_the_bar():
+    """Deliberate approximation on untrusted fits (owner's request): the panel labels it and shows the
+    stored numbers next to it (see test_overlay_info_matches_png_and_reports_stored)."""
     import sqlite3
     from viewer import overlay
     f = overlay._font("times", 14.0)
@@ -480,3 +496,122 @@ def test_placement_keeps_drawn_ink_inside_the_bar():
     assert abs(ink_l - 100.0) < 0.01 and "moved right" in pl["note"]
     pl = overlay.placement(sqlite3.connect(":memory:"), "s", 0, 0, {**cand, "left_px": 99.5, "text_for_bounds": " Sample"}, bar, 14.0)
     assert pl["left_pen"] == 99.5 and "moved" not in pl["note"]      # space + bearing: ink already inside
+
+
+# ------------------------------------------------------------------ findings display fidelity
+def _findings_db(tmp_path):
+    """Cleared bar NV with every stored field a finding can carry (synthetic values and names)."""
+    db = tmp_path / "f.db"
+    _make_cand_db(db)
+    rows = [{"text": "Quentin Marbleford", "err": 0.051, "source": "corpus_flank", "person": "pc", "prior": 0.0,
+             "fits": True, "tier": "corroborated", "n_docs": 2},
+            {"text": "Harold Quimby", "err": 0.123, "source": "lexicon", "person": "p1", "prior": 3.5, "fits": True,
+             "tier": "supported", "context_person": True, "n_docs": 4, "score": -1.234, "loglik_ratio": 0.437,
+             "best_offset_px": 0.1235, "posterior": 0.61234},
+            {"text": "Harold Quimbyx", "err": -0.311, "source": "jmail", "person": "q1", "prior": 1.0, "fits": True,
+             "tier": "width_only", "n_docs": 0, "score": -5.5, "loglik_ratio": -0.2, "best_offset_px": -0.5,
+             "posterior": 0.1},
+            {"text": "Harold Quimby@example.com", "err": 4.2, "source": "jmail", "person": "r1", "prior": 0.5,
+             "fits": False}]
+    con = sqlite3.connect(db)
+    have = {r[1] for r in con.execute("PRAGMA table_info(bar_candidates)")}
+    for col, typ in (("n_fit_by_tier", "TEXT"), ("pixel_method", "TEXT"), ("pixel_n_scored", "INTEGER"),
+                     ("left_px", "REAL"), ("right_px", "REAL"), ("fit_quality", "TEXT"), ("pixel_status", "TEXT")):
+        if col not in have:                                      # columns the generator adds by migration
+            con.execute(f"ALTER TABLE bar_candidates ADD COLUMN {col} {typ}")
+    con.execute("UPDATE bar_candidates SET candidates=?, n_fit=40, n_fit_by_tier=?, pixel_method='pix-test', "
+                "pixel_n_scored=2, left_px=20.25, right_px=78.75, fit_quality='poor', suffix=' ' WHERE idx=?",
+                (json.dumps(rows), json.dumps({"corroborated": 1, "supported": 1, "width_only": 38}), NV))
+    con.execute("UPDATE bar_purpose SET reasons=? WHERE idx=?",
+                (json.dumps({"reasons": ["rule:test"], "llm": {"purpose": "non_victim_likely", "confidence": 0.9,
+                                                              "role": "synthetic role", "reason": "synthetic"}}), NV))
+    con.execute("CREATE TABLE bar_gap (doc_sha256, page_no, idx, status, font, size_px, baseline, left_pen, "
+                "right_pen, gap_px)")
+    for i in range(len(CAND_PURPOSES)):
+        con.execute("INSERT INTO bar_gap VALUES (?,0,?,'ok','times',16.0,20,20.0,78.5,58.5)", (SHA, i))
+    con.commit()
+    con.close()
+    return db
+
+
+def test_api_shows_every_stored_finding(tmp_path):
+    db = _findings_db(tmp_path)
+    con = data.connect_ro(db)
+    from viewer import sections
+    secs = {s["key"]: s for s in sections.bar_sections(con, SHA, 0, NV, "non_victim_likely")}
+    d = secs["candidates"]["data"]
+    c1 = d["candidates"][1]
+    for k, v in (("score", -1.234), ("posterior", 0.61234), ("best_offset_px", 0.1235), ("person", "p1"),
+                 ("loglik_ratio", 0.437), ("err", 0.123)):
+        assert c1[k] == v, k                                   # exactly as stored, no rounding
+    assert [c["evidence_tier"] for c in d["candidates"]] == ["corroborated", "supported", "width_only", "none"]
+    assert d["pixel_method"] == "pix-test" and d["pixel_n_scored"] == 2
+    assert d["n_stored"] == 4 and d["n_stored_fit"] == 3 and d["n_fit"] == 40
+    assert d["n_fit_by_tier"]["corroborated"] == 1
+    assert d["suffix"] == " " and d["left_px"] == 20.25
+    # purpose section: stored reasons JSON round-trips
+    p = secs["purpose"]
+    assert p["status"] == "ok" and p["data"]["label"] == "non_victim_likely"
+    assert p["data"]["reasons"] == ["rule:test"] and p["data"]["llm"]["role"] == "synthetic role"
+    # gap section: gap table next to the candidate pens; right pen disagrees by 0.25 px
+    g = secs["gap"]["data"]
+    cmp_ = {r["field"]: r for r in g["comparison"]}
+    assert cmp_["left pen"]["agrees"] == "no" and cmp_["gap px"]["agrees"] == "yes"
+    assert cmp_["right pen"]["diff"] == 0.25
+    con.close()
+
+
+def test_gap_and_purpose_sections_never_carry_candidates(tmp_path):
+    db = _findings_db(tmp_path)
+    con = data.connect_ro(db)
+    for i, p in enumerate(CAND_PURPOSES):
+        if data.normalize_purpose(p) in data.RESTRICTED:
+            assert data.bar_purpose_info(con, SHA, 0, i) is None and data.bar_gap_info(con, SHA, 0, i) is None
+    g = data.bar_gap_info(con, SHA, 0, 4)                        # unclassified: gap table only
+    assert g is not None and "candidate fit (bar_candidates)" not in g
+    con.close()
+
+
+def test_list_page_shows_corroborated_count(tmp_path):
+    db = _findings_db(tmp_path)
+    con = data.connect_ro(db)
+    html = vapp.render_candidates(con)
+    assert "t-corroborated" in html and "title='1 corroborated'" in html
+    assert "Quentin Marbleford" in html and "1 of 40" in html   # stored top shown despite 40 fits
+    assert not _leaks(html.encode())
+    con.close()
+
+
+def test_glm_stale_state(tmp_path):
+    db = _findings_db(tmp_path)
+    from candidates.glmcheck import GLM_DDL
+    con = sqlite3.connect(db)
+    con.execute(GLM_DDL)
+    con.execute("INSERT INTO bar_glmcheck (doc_sha256, page_no, idx, prompt_version, cands, p, p_none, why) "
+                "VALUES (?,0,?,'v1',?,?,0.1,'')", (SHA, NV, json.dumps(["Someone Else"]), json.dumps([0.9])))
+    con.commit()
+    con.close()
+    con = data.connect_ro(db)
+    d = data.bar_candidates(con, SHA, 0, NV)
+    assert d["glm"] is None and d["glm_status"] == "stale"
+    con.close()
+
+
+def test_overlay_info_matches_png_and_reports_stored(tmp_path):
+    """The panel's per-candidate pen and size are the ones the PNG is drawn with, and both report the
+    stored font/size/left_px/gap_px so the caption can show the pipeline numbers next to the drawing."""
+    from viewer import overlay
+    if overlay._font("times", 16.0) is None:
+        pytest.skip("times font not installed")
+    db = _findings_db(tmp_path)
+    con = data.connect_ro(db)
+    cand = data.bar_candidates(con, SHA, 0, NV)
+    info = overlay.overlay_info(con, SHA, 0, NV, cand)
+    assert info["stored"] == {"font": "times", "size_px": 16.0, "left_px": 20.25, "gap_px": 58.5}
+    assert len(info["left_pens"]) == len(info["notes"]) == len(cand["candidates"])
+    for rank in range(1, len(cand["candidates"]) + 1):
+        _, pi = overlay.overlay_png(con, SHA, 0, NV, rank, 2)
+        assert pi["left_pen"] == info["left_pens"][rank - 1], rank
+        assert pi["draw_size_px"] == info["draw_size_px"] and pi["stored"] == info["stored"]
+        assert pi["snap"] is None                                # snap is opt-in only
+    con.close()

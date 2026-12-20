@@ -394,7 +394,7 @@ def bar_crop_png(con, sha: str, page_no: int, idx: int, scale: int) -> bytes | N
 # joins the purpose source and requires that class in SQL, and each row is checked again here.
 CAND_KNOWN_KEYS = {"text", "err", "source", "person", "prior", "fits", "context_person", "evidence",
                    "tier", "n_docs", "person_on_page", "loglik_ratio", "best_offset_px", "posterior", "score"}
-TOP_SHOWN_MAX_FIT = 20  # list page: the top candidate is shown only when this few fit
+TOP_SHOWN_MAX_FIT = 20  # list page: above this many fits the top candidate is marked "1 of N" (still shown)
 EVIDENCE_LABEL = {"fits": "Fits (width only)", "width_only": "Fits (width only)", "plausible": "Plausible",
                   "supported": "Supported", "corroborated": "Corroborated"}
 # trust tiers written by candidates.generate (cand-v4+), low to high
@@ -458,6 +458,18 @@ def glm_opinion(con, sha: str, page_no: int, idx: int, cands: list[dict]) -> dic
             "prompt_version": r["prompt_version"]}
 
 
+def glm_status(con, sha: str, page_no: int, idx: int, opinion: dict | None) -> str | None:
+    """'ok' when an opinion is shown; 'stale' when a bar_glmcheck row exists but was given other candidates
+    (or is unreadable), so the panel can say why nothing is shown; None when the bar was never checked."""
+    if opinion is not None:
+        return "ok"
+    if "bar_glmcheck" not in _tables(con):
+        return None
+    r = con.execute("SELECT 1 FROM bar_glmcheck WHERE doc_sha256=? AND page_no=? AND idx=?",
+                    (sha, page_no, idx)).fetchone()
+    return "stale" if r is not None else None
+
+
 def bar_candidates(con, sha: str, page_no: int, idx: int) -> dict | None:
     """The candidate row of one cleared bar, or None (restricted, unclassified or no row)."""
     if not _has_candidates(con):
@@ -491,6 +503,7 @@ def bar_candidates(con, sha: str, page_no: int, idx: int) -> dict | None:
             if k not in CAND_KNOWN_KEYS and k not in extra and (v is None or isinstance(v, (int, float, str))):
                 extra.append(k)
         out_c.append({**c, "rank": i + 1, "evidence_label": _evidence(c), "evidence_tier": _tier(c)})
+    glm = glm_opinion(con, sha, page_no, idx, out_c)
     return {
         "slot": r["slot"], "status": r["status"], "font": r["font"], "size_px": r["size_px"],
         "gap_px": r["gap_px"], "sigma_px": r["sigma_px"], "tol_px": r["tol_px"],
@@ -503,10 +516,14 @@ def bar_candidates(con, sha: str, page_no: int, idx: int) -> dict | None:
         "n_fit_by_tier": _json_obj(r["n_fit_by_tier"]) if "n_fit_by_tier" in keys else {},
         "fit_quality": r["fit_quality"] if "fit_quality" in keys else None,
         "pixel_status": r["pixel_status"] if "pixel_status" in keys else None,
+        "pixel_method": r["pixel_method"] if "pixel_method" in keys else None,
+        "pixel_n_scored": r["pixel_n_scored"] if "pixel_n_scored" in keys else None,
         "left_px": r["left_px"] if "left_px" in keys else None,
         "right_px": r["right_px"] if "right_px" in keys else None,
+        # what the stored JSON holds (the generator keeps only its top fits plus a few near misses)
+        "n_stored": len(out_c), "n_stored_fit": sum(1 for c in out_c if c.get("fits")),
         "candidates": out_c, "extra_scores": extra,
-        "glm": glm_opinion(con, sha, page_no, idx, out_c),
+        "glm": glm, "glm_status": glm_status(con, sha, page_no, idx, glm),
     }
 
 
@@ -537,15 +554,15 @@ def candidate_bars(con) -> list[dict]:
             except ValueError:
                 first = None
             if isinstance(first, dict) and first.get("fits"):
-                t = _tier(first)
-                # list page: show the top candidate when few fit, or when it is supported or better
-                if r["n_fit"] <= TOP_SHOWN_MAX_FIT or TIER_ORDER.index(t) >= TIER_ORDER.index("supported"):
-                    top, top_tier = first.get("text"), t
+                # list page: always the stored top candidate; its ambiguity is shown next to it
+                top, top_tier = first.get("text"), _tier(first)
         out.append({"sha": r["doc_sha256"], "page_no": r["page_no"], "idx": r["idx"],
                     "filename": r["filename"], "slot": r["slot"], "status": r["status"],
                     "gap_px": r["gap_px"], "sigma_px": r["sigma_px"], "n_fit": r["n_fit"],
                     "n_fit_context": r["n_fit_context"], "context_persons": r["context_persons"],
-                    "top": top, "top_tier": top_tier, "top_label": EVIDENCE_LABEL.get(top_tier or "", None),
+                    "top": top, "top_tier": top_tier,
+                    "top_ambiguous": top is not None and (r["n_fit"] or 0) > TOP_SHOWN_MAX_FIT,
+                    "top_label": EVIDENCE_LABEL.get(top_tier or "", None),
                     "n_fit_by_tier": by_tier,
                     "best_tier": max((t for t in TIER_ORDER if (by_tier.get(t) or 0) > 0),
                                      key=TIER_ORDER.index, default=None)})
@@ -555,4 +572,77 @@ def candidate_bars(con) -> list[dict]:
                             -TIER_ORDER.index(d["best_tier"]) if d["best_tier"] else 1, d["n_fit"] == 0,
                             d["n_fit"] if d["n_fit"] is not None else 1 << 30,
                             d["filename"] or "", d["page_no"], d["idx"]))
+    return out
+
+
+# ---------------------------------------------------------------- purpose and gap panel sections
+GAP_MATCH_PX = 0.05   # gap table and candidate row agree when their pens/widths differ by at most this
+
+
+def bar_purpose_info(con, sha: str, page_no: int, idx: int) -> dict | None:
+    """Purpose label and the stored reasons (gate/ writes JSON {reasons: [...], llm: {...}}; older rows
+    hold a plain rule string). None for restricted or missing bars: they show location and size only."""
+    rec = bar_record(con, sha, page_no, idx)
+    if rec is None or rec[1] in RESTRICTED:
+        return None
+    raw = rec[0]["_reasons"]
+    out: dict = {"label": rec[1]}
+    if raw is None or raw == "":
+        out["reasons"] = None
+        return out
+    try:
+        o = json.loads(raw) if isinstance(raw, str) else raw
+    except ValueError:
+        o = raw
+    if isinstance(o, dict):
+        out.update(o)
+    elif isinstance(o, list):
+        out["reasons"] = o
+    else:
+        out["rule"] = str(o)
+    return out
+
+
+_GAP_COLS = ("status", "font", "size_px", "baseline", "left_source", "right_source", "left_pen", "right_pen",
+             "left_pen_unc", "right_pen_unc", "gap_px", "gap_unc", "space_px")
+
+
+def bar_gap_info(con, sha: str, page_no: int, idx: int) -> dict | None:
+    """The gap estimator's row (bar_gap) next to the pens the candidates were fitted on (bar_candidates;
+    only for cleared bars, through bar_candidates' own gate). Numbers only, no text. None when neither."""
+    rec = bar_record(con, sha, page_no, idx)
+    if rec is None or rec[1] in RESTRICTED:
+        return None
+    g = None
+    if "bar_gap" in _tables(con):
+        have = {r[1] for r in con.execute("PRAGMA table_info(bar_gap)")}
+        cols = [c for c in _GAP_COLS if c in have]
+        if cols:
+            r = con.execute(f"SELECT {', '.join(cols)} FROM bar_gap WHERE doc_sha256=? AND page_no=? AND idx=?",
+                            (sha, page_no, idx)).fetchone()
+            g = dict(zip(cols, r)) if r is not None else None
+    c = bar_candidates(con, sha, page_no, idx)
+    cr = None if c is None else {k: c.get(k) for k in ("gap_status", "font", "size_px", "left_px", "right_px",
+                                                       "gap_px", "sigma_px", "tol_px", "fit_quality", "method")}
+    if g is None and cr is None:
+        return None
+    out: dict = {"gap table (bar_gap)": g if g is not None else "no row"}
+    if cr is not None:
+        out["candidate fit (bar_candidates)"] = cr
+    if g is not None and cr is not None:
+        rows = []
+        for field, a, b in (("font", g.get("font"), cr["font"]), ("size px", g.get("size_px"), cr["size_px"]),
+                            ("left pen", g.get("left_pen"), cr["left_px"]),
+                            ("right pen", g.get("right_pen"), cr["right_px"]),
+                            ("gap px", g.get("gap_px"), cr["gap_px"])):
+            if isinstance(a, (int, float)) and isinstance(b, (int, float)):
+                diff = round(float(b) - float(a), 4)
+                agrees = abs(diff) <= GAP_MATCH_PX
+            else:
+                diff, agrees = None, (a == b) if a is not None and b is not None else None
+            rows.append({"field": field, "gap table": a, "candidate row": b, "diff": diff,
+                         "agrees": "yes" if agrees else ("no" if agrees is False else "-")})
+        out["comparison"] = rows
+        out["note"] = (f"Disagreement above {GAP_MATCH_PX} px means the candidates were fitted on other pens "
+                       "than the current gap table (e.g. a newer gap run).")
     return out

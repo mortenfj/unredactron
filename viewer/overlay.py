@@ -10,6 +10,13 @@ Placement:
 * "centred": otherwise the text is centred on the bar (sub-pixel edges) and the baseline comes from
   bar_gap when its font and size agree, else from the bar's bottom edge. Approximate.
 
+Approximations on untrusted line fits (kept on purpose: the stored size/pen drew visibly wrong overlays
+on poor fits). When the line fit is not exact/good, draw_size() may draw at a size measured from the visible
+words instead of the stored size_px, and placement() may move the pen so the drawn ink stays inside the
+bar. Snap (viewer/snap.py) is a further opt-in shift. Every response reports the stored font, size_px,
+left_px and gap_px next to what was drawn, so the panel can say when the drawing is not the pipeline fit.
+overlay_info() and overlay_png() place each candidate through the same _place().
+
 Only bars that data.bar_candidates returns (purpose non_victim_likely) are ever drawn.
 """
 from __future__ import annotations
@@ -46,7 +53,7 @@ for _k, _f in {"tnr_bold": "timesbd.ttf", "arial_bold_ms": "arialbd.ttf", "calib
                "tahoma_bold": "tahomabd.ttf"}.items():
     if (_MS / _f).exists():
         FONT_FILES[_k] = _MS / _f
-GAP_MATCH_PX = 0.05
+GAP_MATCH_PX = data.GAP_MATCH_PX
 WIDTH_SCALE = 8
 TEXT_RGBA = (214, 40, 90, 200)     # candidate glyphs
 PEN_RGBA = (240, 163, 56, 255)     # gap start / end (accent amber)
@@ -153,6 +160,22 @@ def placement(con, sha: str, page_no: int, idx: int, cand: dict, bar, size: floa
             "note": f"Approximate: {how}; {bnote}."}
 
 
+def _full_text(cand: dict, c: dict) -> str:
+    """prefix/suffix: the spaces (or nothing) between the visible words and the hidden text."""
+    return f"{cand['prefix']}{c.get('text') or ''}{cand['suffix']}"
+
+
+def _place(con, sha: str, page_no: int, idx: int, cand: dict, bar, size: float, c: dict) -> dict:
+    """Placement of one candidate: the same call for the panel info and the drawn PNG."""
+    return placement(con, sha, page_no, idx, {**cand, "text_for_bounds": _full_text(cand, c)}, bar, size)
+
+
+def _stored(cand: dict) -> dict:
+    """The pipeline's own numbers for this bar (stored in bar_candidates), for the caption."""
+    return {"font": cand.get("font"), "size_px": cand.get("size_px"), "left_px": cand.get("left_px"),
+            "gap_px": cand.get("gap_px")}
+
+
 PAGE_FILL_RGBA = (255, 247, 214, 240)   # on-page mode: the bar painted light, text drawn in dark ink
 PAGE_TEXT_RGBA = (150, 18, 60, 255)
 
@@ -181,8 +204,9 @@ def overlay_png(con, sha: str, page_no: int, idx: int, rank: int, scale: int,
     if gray is None:
         return None
     x0, y0, x1, y1 = data.crop_box(bar, gray.shape[1], gray.shape[0])
-    full = f"{cand['prefix']}{c.get('text') or ''}{cand['suffix']}"
-    pl = placement(con, sha, page_no, idx, {**cand, "text_for_bounds": full}, bar, size)
+    full = _full_text(cand, c)
+    pl = _place(con, sha, page_no, idx, cand, bar, size, c)
+    pen0 = pl["left_pen"]
     sn = None
     if snap:
         from . import snap as snapmod
@@ -198,7 +222,6 @@ def overlay_png(con, sha: str, page_no: int, idx: int, rank: int, scale: int,
     if on_page:
         bx0, by0 = (bar["x"] - x0) * scale, (bar["y"] - y0) * scale
         dr.rectangle([bx0, by0, bx0 + bar["w"] * scale - 1, by0 + bar["h"] * scale - 1], fill=PAGE_FILL_RGBA)
-    # prefix/suffix: the spaces (or nothing) between the visible words and the hidden text (full, above)
     lx = (pl["left_pen"] - x0) * scale
     by = (pl["baseline"] - y0) * scale
     try:
@@ -209,7 +232,8 @@ def overlay_png(con, sha: str, page_no: int, idx: int, rank: int, scale: int,
         buf = io.BytesIO()
         layer.save(buf, "PNG")
         return buf.getvalue(), {"rank": rank, "crop_box": [x0, y0, x1, y1], "scale": scale,
-                                "note": pl["note"], "snap": sn}
+                                "note": pl["note"], "snap": sn, "draw_size_px": round(size, 3),
+                                "left_pen": round(pl["left_pen"], 3), "stored": _stored(cand)}
     gap = float(cand["gap_px"] or 0)
     for px in (pl["left_pen"], pl["left_pen"] + gap):
         sx = round((px - x0) * scale)
@@ -220,7 +244,9 @@ def overlay_png(con, sha: str, page_no: int, idx: int, rank: int, scale: int,
     out.save(buf, "PNG")
     info = {"rank": rank, "method": pl["method"], "note": pl["note"] + (f" Drawn at {snote}." if snote else ""),
             "pillow_width_px": round((_length(font, full) or 0) / scale, 2), "gap_px": cand["gap_px"],
-            "crop_box": [x0, y0, x1, y1], "scale": scale, "snap": sn}
+            "crop_box": [x0, y0, x1, y1], "scale": scale, "snap": sn,
+            "draw_size_px": round(size, 3), "size_note": snote, "left_pen_placed": round(pen0, 3),
+            "left_pen": round(pl["left_pen"], 3), "stored": _stored(cand)}
     return buf.getvalue(), info
 
 
@@ -237,10 +263,15 @@ def overlay_info(con, sha: str, page_no: int, idx: int, cand: dict) -> dict | No
     if font is None:
         return {"available": False, "note": f"Font '{cand['font']}' is not installed in the viewer."}
     meta = data.page_meta(con, sha, page_no)
-    pl = placement(con, sha, page_no, idx, cand, rec[0], size)
-    widths = []
+    widths, pens, notes, method = [], [], [], None
     for c in cand["candidates"]:
-        w = _length(font, f"{cand['prefix']}{c.get('text') or ''}{cand['suffix']}")
+        w = _length(font, _full_text(cand, c))
         widths.append(None if w is None else round(w / WIDTH_SCALE, 2))
-    return {"available": True, "method": pl["method"], "note": pl["note"] + (f" Drawn at {snote}." if snote else ""),
-            "crop_box": data.crop_box(rec[0], meta["img_w"], meta["img_h"]), "pillow_widths": widths}
+        pl = _place(con, sha, page_no, idx, cand, rec[0], size, c)   # same placement as overlay_png
+        pens.append(round(pl["left_pen"], 3))
+        notes.append(pl["note"])
+        method = method or pl["method"]
+    return {"available": True, "method": method, "note": notes[0] + (f" Drawn at {snote}." if snote else ""),
+            "crop_box": data.crop_box(rec[0], meta["img_w"], meta["img_h"]), "pillow_widths": widths,
+            "left_pens": pens, "notes": notes, "draw_size_px": round(size, 3), "size_note": snote,
+            "stored": _stored(cand)}

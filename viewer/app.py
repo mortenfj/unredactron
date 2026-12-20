@@ -318,15 +318,18 @@ def render_candidates(con) -> str:
         if b["status"] != "ok":
             top = f"<span class='dim'>{esc(b['status'].replace('_', ' '))}</span>"
         elif b["top"] is not None:
-            top = (f"<span class='cand'>{esc(b['top'])}</span> "
+            amb = (f"<span class='dim' title='stored top candidate; {num(nf)} candidates fit the width'>"
+                   f"1 of {num(nf)}:</span> " if b.get("top_ambiguous") else "")
+            top = (f"{amb}<span class='cand' title='{esc(b['top'])}'>{esc(b['top'])}</span> "
                    f"<span class='evl t-{esc(b['top_tier'] or 'width_only')}'>{esc(b['top_label'] or 'Fits (width only)')}</span>")
         elif nf == 0:
             top = "<span class='dim'>nothing fits</span>"
         else:
-            top = f"<span class='dim'>{num(nf)} fit: too many to list</span>"
+            top = f"<span class='dim'>{num(nf)} fit; no fitting candidate stored</span>"
         bt = b.get("n_fit_by_tier") or {}
         tiers = (" ".join(f"<span class='tc t-{k}' title='{v} {lab}'>{num(v)}</span>"
-                          for k, lab in (("supported", "supported"), ("plausible", "plausible"), ("width_only", "width only"))
+                          for k, lab in (("corroborated", "corroborated"), ("supported", "supported"),
+                                         ("plausible", "plausible"), ("width_only", "width only"))
                           for v in [bt.get(k) or 0])
                  if bt else "<span class='dim'>-</span>")
         ctx = (f"{num(b['n_fit_context'])} / {num(b['context_persons'])}"
@@ -344,11 +347,13 @@ def render_candidates(con) -> str:
     body = (head("Candidates", f"<span id='count'>{len(items):,}</span> of {len(items):,} cleared bars "
                  f"&middot; {n_ok:,} scored")
             + "<p class='hyp'><b>Hypotheses</b>These fit the width; width alone cannot identify the text. "
-            "Each candidate carries a trust level: <span class='evl t-supported'>Supported</span> seen in the "
+            "Each candidate carries a trust level: <span class='evl t-corroborated'>Corroborated</span> another "
+            "document shows a fitting text between the same visible words; "
+            "<span class='evl t-supported'>Supported</span> seen in the "
             "corpus <i>and</i> its person is named on the line or page; <span class='evl t-plausible'>Plausible</span> "
             "one of the two; <span class='evl t-width_only'>Fits (width only)</span> neither (generated, never seen). "
             "All of these remain hypotheses. Only bars the purpose gate cleared as non_victim_likely are listed. "
-            "Tiers column: supported / plausible / width-only fits.</p>"
+            "Tiers column: corroborated / supported / plausible / width-only fits.</p>"
             + "<div class='filterbar'><label><span>filter</span>"
             "<input id='filter' placeholder='file, slot or text' autocomplete='off' spellcheck='false'>"
             "</label><kbd>/</kbd><label class='chk'><input type='checkbox' id='only-open'> only scored</label></div>"
@@ -358,9 +363,10 @@ def render_candidates(con) -> str:
             "<th data-k='n' class='n' title='candidates within tolerance of the gap'>fit</th>"
             "<th data-k='n' class='n' title='fitting candidates of a person named in visible context / "
             "persons named'>context fit</th>"
-            "<th data-k='n' class='n' title='fitting candidates per trust level: supported / plausible / width only'>"
+            "<th data-k='n' class='n' title='fitting candidates per trust level: corroborated / supported / plausible / "
+            "width only'>"
             "tiers</th>"
-            f"<th>top candidate (shown when {data.TOP_SHOWN_MAX_FIT} or fewer fit, or when supported)</th>"
+            f"<th>stored top candidate (marked '1 of N' when more than {data.TOP_SHOWN_MAX_FIT} fit)</th>"
             "</tr></thead><tbody>" + ("".join(rows) or "<tr><td colspan='10' class='dim'>no candidates yet"
                                       "</td></tr>") + "</tbody></table>")
     return layout("Candidates", body, "<script src='/static/candidates.js'></script>", active="candidates")

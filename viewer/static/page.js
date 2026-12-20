@@ -37,9 +37,37 @@ function sv(tag, attrs = {}) {
 const fmt = (v, d = 3) => (v === null || v === undefined) ? '-' :
   (typeof v === 'number' && !Number.isInteger(v) ? v.toFixed(d) : String(v));
 
-function kv(obj) {
+// a stored number exactly as stored (the generator already rounded it); '-' when missing
+const raw = v => (v === null || v === undefined || (typeof v === 'number' && Number.isNaN(v))) ? '-' : String(v);
+// visible whitespace for prefix / suffix / right_char: '·' per space, '""' for empty
+const vis = s => (s === null || s === undefined) ? '-' : (s === '' ? '""' : '"' + String(s).replace(/ /g, '·') + '"');
+
+// any JSON value as DOM: objects as nested key/value tables, arrays of objects as tables with headers,
+// everything else as text. Never innerHTML.
+function cell(v, f = raw) {
+  if (v === null || v === undefined) return document.createTextNode('-');
+  if (Array.isArray(v)) {
+    if (v.length && v.every(x => x && typeof x === 'object' && !Array.isArray(x))) {
+      const cols = [...new Set(v.flatMap(x => Object.keys(x)))];
+      const t = el('table', { class: 'list' }, el('tr', {}, ...cols.map(c => el('th', {}, c))));
+      for (const row of v) t.append(el('tr', {}, ...cols.map(c => el('td', {}, cell(row[c], f)))));
+      return t;
+    }
+    if (v.some(x => x && typeof x === 'object')) {
+      const box = el('div');
+      v.forEach(x => box.append(el('div', {}, cell(x, f))));
+      return box;
+    }
+    return document.createTextNode(v.length ? v.map(x => f(x)).join(', ') : '-');
+  }
+  if (typeof v === 'object') return kv(v, f);
+  return document.createTextNode(f(v));
+}
+
+// f: number format; section data (stored findings) uses raw = as stored, the bar geometry fmt
+function kv(obj, f = fmt) {
   const t = el('table', { class: 'kv' });
-  for (const [k, v] of Object.entries(obj)) t.append(el('tr', {}, el('th', {}, k), el('td', {}, fmt(v))));
+  for (const [k, v] of Object.entries(obj)) t.append(el('tr', {}, el('th', {}, k), el('td', {}, cell(v, f))));
   return t;
 }
 
@@ -108,14 +136,10 @@ function renderSection(sec) {
   const box = el('div', { class: 'sec-p' },
     el('h3', {}, sec.title, el('span', { class: 'st ' + sec.status }, sec.status.replace('_', ' '))),
     el('div', { class: 'cap' }, 'source: ' + sec.source));
+  if (sec.error) box.append(el('p', { class: 'cap warn' }, 'error: ' + sec.error));
   if (sec.status === 'withheld') box.append(el('p', { class: 'cap' }, sec.note));
   else if (sec.status === 'not_available') { /* the badge says it */ }
-  else if (Array.isArray(sec.data)) {
-    const t = el('table', { class: 'list' });
-    for (const row of sec.data) t.append(el('tr', {}, ...Object.values(row).map(v => el('td', {}, fmt(v)))));
-    box.append(t);
-  } else if (sec.data && typeof sec.data === 'object') box.append(kv(sec.data));
-  else box.append(el('p', {}, fmt(sec.data)));
+  else box.append(el('div', { class: 'tw-x' }, cell(sec.data, raw)));
   return box;
 }
 
@@ -134,11 +158,30 @@ function candShow(i) {
   pageCand(c);
   if (cand.img) {
     cand.img.src = `/overlay/${SHA}/${PAGE}/${cand.idx}/${c.rank}.png?scale=${cand.scale}${snapQ()}`;
-    const pw = info.pillow_widths ? info.pillow_widths[i] : null;
+    // info arrays are indexed by stored rank (all stored rows), not by the filtered list
+    const ri = c.rank - 1;
+    const pw = info.pillow_widths ? info.pillow_widths[ri] : null;
+    const pen = info.left_pens ? info.left_pens[ri] : null;
+    const st = info.stored || {}, d = cand.d;
+    const pipeW = (typeof d.gap_px === 'number' && typeof c.err === 'number') ? +(d.gap_px + c.err).toFixed(3) : null;
+    const diffs = [];
+    const wTol = typeof d.tol_px === 'number' ? d.tol_px : 0.5;  // beyond the fit tolerance: visibly different
+    if (pw !== null && pipeW !== null && Math.abs(pw - pipeW) > wTol) diffs.push(`Pillow width ${fmt(pw, 2)} px ≠ pipeline width ${raw(pipeW)} px`);
+    if (typeof info.draw_size_px === 'number' && typeof st.size_px === 'number' && Math.abs(info.draw_size_px - st.size_px) > 1e-3)
+      diffs.push(`drawn at ${fmt(info.draw_size_px, 2)} px measured from visible words, not the stored ${raw(st.size_px)} px`);
+    const note = info.notes ? info.notes[ri] : '';
+    if (note && note.includes('moved')) diffs.push('pen moved to keep the drawn ink inside the bar');
+    const snapOn = tsnap && tsnap.checked;
+    if (snapOn) diffs.push('snap to edge ink is ON (shifted further)');
     cand.cap.replaceChildren(
       el('b', {}, `${i + 1} / ${cand.list.length}  `), el('span', { class: 'cand' }, c.text), '  ',
-      el('span', { class: 'evl' + (c.fits ? '' : ' no') }, c.evidence_label),
-      el('br'), `width error ${fmt(c.err, 2)} px · drawn width ${fmt(pw, 2)} px vs gap ${fmt(cand.d.gap_px, 2)} px`,
+      el('span', { class: 'evl t-' + (c.evidence_tier || 'width_only') + (c.fits ? '' : ' no') }, c.evidence_label),
+      ...(diffs.length ? [el('br'), el('span', { class: 'warn' }, 'Drawing is an approximation, not the pipeline fit: ' + diffs.join('; ') + '.')] : []),
+      el('br'), `pipeline (stored): err ${raw(c.err)} px, width = gap + err = ${raw(pipeW)} px · ${raw(st.font)} ` +
+        `size_px ${raw(st.size_px)} · left_px ${raw(st.left_px)} · gap_px ${raw(st.gap_px)}`,
+      el('br'), `drawing (Pillow): width ${fmt(pw, 2)} px · size ${fmt(info.draw_size_px, 3)} px · pen ${raw(pen)}` +
+        (snapOn ? ' · snap on' : ''),
+      ...(note ? [el('br'), el('span', { class: 'dim' }, note)] : []),
       el('br'), el('span', { class: 'snapnote' }, ''));
     if (tsnap && tsnap.checked) {
       const want = c.rank, idx = cand.idx;
@@ -192,7 +235,7 @@ function pageCand(c) {
 function llrCell(v) {
   if (v === null || v === undefined || Number.isNaN(v)) return el('td', { class: 'llr', title: 'pixels not scored' }, '-');
   const cls = v > 0 ? 'llr pos' : (v < -3 ? 'llr neg' : 'llr');
-  return el('td', { class: cls, title: 'pixel log-likelihood ratio (nats)' }, (v > 0 ? '+' : '') + fmt(v, 1));
+  return el('td', { class: cls, title: 'pixel log-likelihood ratio (nats), as stored' }, (v > 0 ? '+' : '') + raw(v));
 }
 let candLast = null;
 function rerenderCandidates() {
@@ -208,27 +251,34 @@ function renderCandidates(sec, ov) {
     el('h3', {}, sec.title, el('span', { class: 'st ok' }, 'trust levels')),
     el('div', { class: 'cap' }, 'source: ' + sec.source),
     el('p', { class: 'hyp' }, el('b', {}, 'Hypotheses'),
-      'These fit the width; width alone cannot identify the text. Trust levels: ',
+      'These fit the width; width alone cannot identify the text. Trust levels (as stored by the generator): ',
+      el('span', { class: 'evl t-corroborated' }, 'Corroborated'), ' another document shows a fitting text between the same visible words; ',
       el('span', { class: 'evl t-supported' }, 'Supported'), ' seen in the corpus and its person is named on the line or page ' +
       '(on the realistic self-test, a Supported top candidate was right only 53-62% of the time); ',
       el('span', { class: 'evl t-plausible' }, 'Plausible'), ' one of the two; ',
       el('span', { class: 'evl t-width_only' }, 'Fits (width only)'), ' neither. ',
       'Pixels: log-likelihood ratio of the page pixels at the gap edges under this text vs. a typical one ',
-      '(only when the visible line is fitted exact or good; above 0 needed for Supported, below -3 caps at Plausible). ',
+      '(only when the visible line is fitted exact or good). ',
       'All of these remain hypotheses.'));
   candLast = [sec, ov, box];
   const bt = d.n_fit_by_tier || {};
   const src = Object.entries(d.n_fit_by_source || {}).map(([k, v]) => `${k} ${v}`).join(', ') || '-';
   box.append(kv({
-    slot: d.slot, status: d.status,
-    'gap px': d.gap_px === null ? '-' : `${fmt(d.gap_px, 2)} ± ${fmt(d.sigma_px, 2)} (tolerance ± ${fmt(d.tol_px, 2)})`,
-    'font / size': d.font ? `${d.font} ${fmt(d.size_px, 3)} px` : '-',
-    'gap status': d.gap_status, 'pool size': d.pool_size,
+    slot: d.slot, status: d.status, method: d.method,
+    'gap px': d.gap_px === null ? '-' : `${raw(d.gap_px)} ± ${raw(d.sigma_px)} (tolerance ± ${raw(d.tol_px)})`,
+    'gap status': d.gap_status,
+    'font / size': d.font ? `${d.font} ${raw(d.size_px)} px` : '-',
+    'left / right pen px': `${raw(d.left_px)} / ${raw(d.right_px)}`,
+    'prefix / suffix': `${vis(d.prefix)} / ${vis(d.suffix)}`,
+    'right char': vis(d.right_char),
+    'pool size': d.pool_size,
     'ambiguity (fit)': d.n_fit, 'fit per source': src,
     'context persons': d.context_persons, 'fits of a context person': d.n_fit_context,
     'line fit / pixels': `${d.fit_quality || '-'} / ${d.pixel_status || 'not scored'}`,
+    'pixel method / scored': `${raw(d.pixel_method)} / ${raw(d.pixel_n_scored)}`,
     'fits per trust level': Object.keys(bt).length
-      ? `supported ${bt.supported || 0} · plausible ${bt.plausible || 0} · width only ${bt.width_only || 0}` : '-',
+      ? `corroborated ${bt.corroborated || 0} · supported ${bt.supported || 0} · plausible ${bt.plausible || 0} · width only ${bt.width_only || 0}` : '-',
+    'stored rows': `${raw(d.n_stored)} (${raw(d.n_stored_fit)} fitting, ${(d.n_stored || 0) - (d.n_stored_fit || 0)} near misses)`,
   }));
   cand = null;
   if (d.status !== 'ok') {
@@ -237,14 +287,15 @@ function renderCandidates(sec, ov) {
   }
   const all = d.candidates || [];
   if (!all.length) { box.append(el('p', { class: 'cap' }, 'Nothing fits the width.')); return box; }
-  // hide width-only fits when at least one better candidate exists (toggle to show all)
+  // optional filter: hide width-only fits when at least one better candidate exists (toggle to show all).
+  // The header below always says how many are shown of how many are stored and how many fit.
   const better = all.some(c => c.evidence_tier && !['width_only', 'none'].includes(c.evidence_tier));
   const showAll = !better || candShowAll;
   const list = showAll ? all : all.filter(c => c.evidence_tier !== 'width_only');
   cand = { d, list, i: 0, idx: selIdx, rows: [], info: (ov && ov.data) || {}, img: null, cap: null };
   // overlay
   const info = cand.info;
-  box.append(el('h3', {}, 'Overlay', el('span', { class: 'keys-i' }, el('kbd', {}, ','), ' ', el('kbd', {}, '.'))));
+  box.append(el('h3', {}, 'Overlay (approximate drawing)', el('span', { class: 'keys-i' }, el('kbd', {}, ','), ' ', el('kbd', {}, '.'))));
   if (info.available) {
     const [x0, , x1] = info.crop_box;
     // render at roughly 2x the panel width, shown fitted to the panel; click for full size
@@ -257,39 +308,50 @@ function renderCandidates(sec, ov) {
     next.addEventListener('click', () => candStep(1));
     cand.cap = el('div', { class: 'ovcap' });
     box.append(el('div', { class: 'crop ov' }, cand.img), el('div', { class: 'ovnav' }, prev, cand.cap, next),
-      el('p', { class: 'cap' + (info.method === 'measured' ? '' : ' warn') }, info.note,
-        ' Drawn with Pillow at the fitted font and size: close to, not identical with, the pipeline renderer. ',
+      el('p', { class: 'cap' + (info.method === 'measured' ? '' : ' warn') },
+        'Not the pipeline result: drawn with Pillow (not the pipeline renderer). ',
+        info.method === 'measured' ? 'Placed at the measured pens. '
+          : 'On a line fit that is not exact/good the drawing may use a size measured from the visible words and a pen ' +
+            'moved to keep the ink inside the bar; the stored numbers above each drawing are the fit that was scored. ',
         el('b', { class: 'c-a' }, '┆ gap start / end')));
   } else {
     box.append(el('p', { class: 'cap' }, (info && info.note) || (ov ? ov.status.replace('_', ' ') : 'overlay not available')));
   }
-  // list
+  // list: every stored field that is a finding has a column; numbers as stored
   const extra = d.extra_scores || [];
   const t = el('table', { class: 'list cl' });
   const glm = d.glm;
-  t.append(el('tr', {}, ...['#', 'text', 'trust', 'pixels', ...(glm ? ['GLM'] : []), 'err px', 'ctx', 'page', 'docs', ...extra, 'fits', 'prior', 'source']
-    .map(h => el('th', h === 'GLM' ? { title: 'GLM context opinion: information only, not evidence' } : {}, h))));
+  const cols = [['#', 'stored rank'], ['text', ''], ['trust', 'stored tier'], ['score', 'stored rank score within the tier'],
+    ['pixels', 'pixel log-likelihood ratio (nats)'], ['posterior', 'pixel posterior'], ['offset px', 'pixel best offset (px)'],
+    ...(glm ? [['GLM', 'GLM context opinion: information only, not evidence']] : []),
+    ['err px', 'width error: text width - gap'], ['ctx', 'person named on the line'], ['page', 'person named on the page'],
+    ['docs', 'corpus documents'], ['person', 'stored person'], ...extra.map(x => [x, 'extra stored field']),
+    ['fits', ''], ['prior', ''], ['source', '']];
+  t.append(el('tr', {}, ...cols.map(([h, tt]) => el('th', tt ? { title: tt } : {}, h))));
   // pixel ties: fitting candidates whose pixel score equals this one's (their differing letters are hidden)
   const llrs = all.filter(c => c.fits && typeof c.loglik_ratio === 'number').map(c => c.loglik_ratio);
   const ties = c => typeof c.loglik_ratio !== 'number' ? 0 : llrs.filter(v => Math.abs(v - c.loglik_ratio) < 0.05).length - 1;
   list.forEach((c, k) => {
     const nt = c.fits ? ties(c) : 0;
+    const gp = glm && glm.p[c.text] !== undefined ? glm.p[c.text] : undefined;
     const tr = el('tr', { class: c.fits ? '' : 'nofit' },
       el('td', {}, c.rank), el('td', { class: 'cand' }, c.text),
       el('td', {}, el('span', { class: 'evl t-' + (c.evidence_tier || 'width_only') + (c.fits ? '' : ' no') }, c.evidence_label)),
+      el('td', {}, raw(c.score)),
       nt > 0 && Math.abs(c.loglik_ratio) > 3
         ? (() => { const td = llrCell(c.loglik_ratio); td.append(el('span', { class: 'tie', title:
             `pixels cannot tell this from ${nt} other fitting candidate(s): the letters that differ are hidden` }, ` =${nt}`)); return td; })()
         : llrCell(c.loglik_ratio),
+      el('td', {}, raw(c.posterior)), el('td', {}, raw(c.best_offset_px)),
       ...(glm ? [el('td', { class: 'glmp', title: 'GLM: chance this fits the visible context (information only)' },
-        glm.p[c.text] === undefined ? '' : Math.round(100 * glm.p[c.text]) + '%')] : []),
-      el('td', {}, fmt(c.err, 2)),
+        gp === undefined ? '' : (100 * gp).toFixed(1) + '%')] : []),
+      el('td', {}, raw(c.err)),
       el('td', { title: 'belongs to a person named on this line (or the gate role)' }, c.context_person ? '●' : ''),
       el('td', { title: 'its person is named in the visible text of this page' }, c.person_on_page ? '●' : ''),
-      el('td', { title: 'corpus documents the exact text occurs in (0 = generated, never seen)' },
-        c.n_docs === undefined ? '-' : String(c.n_docs)),
-      ...extra.map(x => el('td', {}, fmt(c[x], 2))),
-      el('td', {}, c.fits ? 'yes' : 'no'), el('td', {}, fmt(c.prior, 2)), el('td', {}, c.source || '-'));
+      el('td', { title: 'corpus documents the exact text occurs in (0 = generated, never seen)' }, raw(c.n_docs)),
+      el('td', {}, raw(c.person)),
+      ...extra.map(x => el('td', {}, raw(c[x]))),
+      el('td', {}, c.fits ? 'yes' : 'no'), el('td', {}, raw(c.prior)), el('td', {}, c.source || '-'));
     tr.addEventListener('click', () => { if (cand) candShow(k); });
     cand.rows.push(tr);
     t.append(tr);
@@ -298,19 +360,34 @@ function renderCandidates(sec, ov) {
   const tog = el('button', { type: 'button', class: 'linkbtn' },
     showAll ? (better ? 'hide width-only fits' : '') : `show ${nHidden} width-only fits`);
   tog.addEventListener('click', () => { candShowAll = !candShowAll; rerenderCandidates(); });
-  box.append(el('h3', {}, `Candidates (${list.filter(c => c.fits).length} of ${d.n_fit} fitting shown` +
-    (list.some(c => !c.fits) ? ', then the nearest that do not fit)' : ')'), better ? tog : ''), el('div', { class: 'tw' }, t),
-    el('p', { class: 'cap' }, 'Ranked: trust level first, then a person named on the line, then how many corpus ' +
-      'documents contain the text, then prior, then width error. "Fits (width only)" means the text has the right ' +
-      'width and nothing more.'));
+  const nStoredFit = all.filter(c => c.fits).length;
+  const truncated = typeof d.n_fit === 'number' && d.n_fit > nStoredFit;
+  box.append(el('h3', {}, `Candidates (${list.length} shown of ${all.length} stored; ${nStoredFit} stored fit, ` +
+    `${raw(d.n_fit)} fit in the pool)`, better ? tog : ''),
+    el('p', { class: 'cap' }, `Shown: ${list.filter(c => c.fits).length} fitting` +
+      (nHidden ? ` (${nHidden} width-only fits hidden by the filter)` : '') +
+      (list.some(c => !c.fits) ? ', then the nearest that do not fit' : '') + '.' +
+      (truncated ? ` The generator stores only its top fits: ${d.n_fit - nStoredFit} further fits are not stored.` : '')),
+    el('div', { class: 'tw' }, t),
+    el('p', { class: 'cap' }, 'Order is the stored rank: by stored trust level, then by the stored score within it ' +
+      '(the generator\'s rank score: width fit plus pixel, prior and context terms; see candidates/generate.py ' +
+      'rank_score). Corroborated entries are stored first and carry no score. "Fits (width only)" means the text has ' +
+      'the right width and nothing more.'));
   if (glm) {
     box.append(el('div', { class: 'glmbox' },
       el('h3', {}, 'GLM context opinion', el('span', { class: 'st warn' }, 'information only')),
       el('p', { class: 'cap' }, 'GLM read the visible text around this bar (no pixels, no widths) and rated the top ' +
-        Object.keys(glm.p).length + ' fitting candidates. None of them: ' + Math.round(100 * glm.none) + '%. ' +
+        Object.keys(glm.p).length + ' fitting candidates. None of them: ' +
+        (typeof glm.none === 'number' ? (100 * glm.none).toFixed(1) + '%' : '-') + '. ' +
         'Not used in ranking or trust levels. On the self-test it helped names a little (66% to 71% right at rank 1) ' +
-        'and hurt emails (72% to 44%); when it was confident it was right about 4 times in 5.'),
+        'and hurt emails (72% to 44%); when it was confident it was right about 4 times in 5.' +
+        (glm.prompt_version ? ` Prompt ${glm.prompt_version}.` : '')),
       glm.why ? el('p', { class: 'glmwhy' }, '“' + glm.why + '”') : ''));
+  } else if (d.glm_status === 'stale') {
+    box.append(el('div', { class: 'glmbox' },
+      el('h3', {}, 'GLM context opinion', el('span', { class: 'st not_available' }, 'stale')),
+      el('p', { class: 'cap' }, 'A GLM check exists for this bar but was given other candidates than the ones stored now, ' +
+        'so it is not shown.')));
   }
   if (cand.img) candShow(0);
   else cand.rows[0].classList.add('on');
@@ -337,10 +414,10 @@ function renderPanel(d) {
     return;
   }
   const e = d.edges;
-  panel.append(el('h3', {}, `Magnified crop  ×${CROP_SCALE} nearest neighbour`), cropView(d),
+  panel.append(el('h3', {}, `Magnified crop  ×${CROP_SCALE} nearest neighbour, greyscale`), cropView(d),
     el('div', { class: 'cap' }, el('b', { class: 'c-x' }, '│ x edges'), '   ',
       el('b', { class: 'c-y' }, '─ y edges'), '   ', el('b', { class: 'c-w' }, '□ neighbour words')));
-  panel.append(el('h3', {}, 'Geometry'), kv({
+  panel.append(el('h3', {}, 'Geometry (bar edges from ingest; the gap pens are in the gap section)'), kv({
     'bbox x, y': `${d.bbox.x}, ${d.bbox.y}`, 'bbox w × h': `${d.bbox.w} × ${d.bbox.h}`,
     'left edge': e.left, 'right edge': e.right, 'top edge': e.top, 'bottom edge': e.bottom,
     'sub-pixel width': e.width, 'sub-pixel height': e.height,

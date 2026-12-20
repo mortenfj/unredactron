@@ -31,6 +31,14 @@ def _not_yet(con, sha, page_no, idx):
     return None
 
 
+def _purpose(con, sha, page_no, idx):
+    return data.bar_purpose_info(con, sha, page_no, idx)
+
+
+def _gap(con, sha, page_no, idx):
+    return data.bar_gap_info(con, sha, page_no, idx)
+
+
 def _candidates(con, sha, page_no, idx):
     # data.bar_candidates applies the purpose gate in SQL (non_victim_likely only)
     return data.bar_candidates(con, sha, page_no, idx)
@@ -42,8 +50,9 @@ def _overlay(con, sha, page_no, idx):
 
 
 SECTIONS: list[Section] = [
-    Section("purpose", "Purpose label and reasons", "Phase 2.5 purpose gate", False, _not_yet),
-    Section("gap", "Gap measurement (renderer-calibrated)", "render/ (Phase 1-2)", False, _not_yet),
+    Section("purpose", "Purpose label and reasons", "Phase 2.5 purpose gate (bar_purpose.reasons)", False, _purpose),
+    Section("gap", "Gap measurement vs candidate fit", "gap/ (bar_gap) and candidates/ (bar_candidates pens)",
+            False, _gap),
     Section("comparison", "Release comparison", "compare/ (0.3)", True, _not_yet),
     Section("context", "Timeline and people around the document date", "context/ (0.5)", False,
             _not_yet),
@@ -66,7 +75,7 @@ def bar_sections(con, sha: str, page_no: int, idx: int, purpose: str) -> list[di
             try:
                 val = s.provider(con, sha, page_no, idx) if s.provider else None
             except Exception as ex:  # noqa: BLE001 - a broken plug-in must not break the panel
-                val, item["error"] = None, f"{type(ex).__name__}"
+                val, item["error"] = None, f"{type(ex).__name__}: {str(ex)[:200]}"
             item["status"] = "ok" if val is not None else "not_available"
             item["data"] = val
         out.append(item)

@@ -1,7 +1,7 @@
 """Edge enhancement: amplify what is already in the pixels around a cleared bar. PROTOTYPE.
 
-Self-contained (numpy + Pillow, like the rest of the viewer image); nothing here is wired into
-app.py or page.js yet. Every method is a deterministic function of the observed pixels with the
+Self-contained (numpy + Pillow, like the rest of the viewer image); served at /enhance (app.py) behind
+the same purpose gate as /overlay and drawn by the 'enhance edges' toggle (page.js), opt-in. Every method is a deterministic function of the observed pixels with the
 formula stated below. Nothing is drawn, inpainted, sharpened by a learned model or guessed.
 
 Notation: g = observed gray (0..255), bg = paper gray, black = bar gray, k = slider in [0, 1].

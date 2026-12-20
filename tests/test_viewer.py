@@ -373,6 +373,15 @@ def test_candidates_never_served_for_restricted_bars(cand_server):
             assert code == 200 and im.mode == "RGBA" and im.getpixel((0, 0))[3] == 0
         else:
             assert code == 403 and not _leaks(png), i
+    for i in range(len(CAND_PURPOSES)):        # snap to edge ink (image and info JSON): same gate
+        for q in ("snap=1", "snap=1&mode=page", "snap=1&info=1"):
+            code, body = get(srv, f"/overlay/{SHA}/0/{i}/1.png?{q}", AUTH)
+            if i == NV:
+                assert code == 200, q
+                if "info" in q:
+                    assert "snap" in json.loads(body)
+            else:
+                assert code == 403 and not _leaks(body), (i, q)
     for i in range(len(CAND_PURPOSES)):        # edge enhancement: same gate
         for m in ("unmix", "residual", "gamma"):
             code, png = get(srv, f"/enhance/{SHA}/0/{i}.png?method={m}&k=0.6", AUTH)

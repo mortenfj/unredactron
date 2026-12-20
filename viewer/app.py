@@ -410,6 +410,7 @@ def render_page(con, sha: str, page_no: int) -> str | None:
  <label class="tog"><input type="checkbox" id="t-bars" checked><span>bars</span><kbd>b</kbd></label>
  <label class="tog"><input type="checkbox" id="t-words"><span>text-layer words</span><kbd>w</kbd></label>
  <label class="tog"><input type="checkbox" id="t-cand" checked><span>candidate on page</span><kbd>o</kbd></label>
+  <label class="tog" title="slide the drawn candidate to best match the letter fragments visible at the bar edges (alignment aid, not evidence)"><input type="checkbox" id="t-snap"><span>snap to edge ink</span><kbd>s</kbd></label>
  <span class="enhctl"><label class="tog"><input type="checkbox" id="t-enh"><span>enhance edges</span><kbd>e</kbd></label>
   <select id="enh-method" aria-label="enhancement method" title="unmix: divide out the bar's rim; residual: false colour, darker (red) / lighter (blue) than the bar model; gamma: lift shadows">
    <option value="unmix">unmix</option><option value="residual">residual</option><option value="gamma">gamma</option></select>
@@ -552,8 +553,13 @@ class Handler(BaseHTTPRequestHandler):
             if rec[1] not in data.CANDIDATE_OK:   # restricted AND unclassified
                 return self._err(403, "restricted by purpose gate")
             res = overlay.overlay_png(con, sha, int(page), int(idx), int(rank), scale,
-                                      on_page=query.get("mode", [""])[0] == "page")
-        return self._send(200, res[0], "image/png") if res else self._err(404, "no overlay")
+                                      on_page=query.get("mode", [""])[0] == "page",
+                                      snap=query.get("snap", [""])[0] == "1")
+        if not res:
+            return self._err(404, "no overlay")
+        if query.get("info", [""])[0] == "1":
+            return self._json(res[1])
+        return self._send(200, res[0], "image/png")
 
     def r_page(self, sha, page, query):
         with self._con() as con:

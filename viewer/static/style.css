@@ -577,3 +577,4 @@ a.morelink:hover { text-decoration: underline; }
 .enhctl input[type=range] { width: 110px; accent-color: var(--accent); }
 .enhctl output { font: 12px/1 var(--mono); min-width: 3ch; }
 #overlay .pageenh { image-rendering: pixelated; cursor: pointer; }
+.snapnote { color: var(--ink-2, #9a8f7a); font-size: 11px; }

@@ -133,12 +133,20 @@ function candShow(i) {
   cand.rows.forEach((r, k) => r.classList.toggle('on', k === i));
   pageCand(c);
   if (cand.img) {
-    cand.img.src = `/overlay/${SHA}/${PAGE}/${cand.idx}/${c.rank}.png?scale=${cand.scale}`;
+    cand.img.src = `/overlay/${SHA}/${PAGE}/${cand.idx}/${c.rank}.png?scale=${cand.scale}${snapQ()}`;
     const pw = info.pillow_widths ? info.pillow_widths[i] : null;
     cand.cap.replaceChildren(
       el('b', {}, `${i + 1} / ${cand.list.length}  `), el('span', { class: 'cand' }, c.text), '  ',
       el('span', { class: 'evl' + (c.fits ? '' : ' no') }, c.evidence_label),
-      el('br'), `width error ${fmt(c.err, 2)} px · drawn width ${fmt(pw, 2)} px vs gap ${fmt(cand.d.gap_px, 2)} px`);
+      el('br'), `width error ${fmt(c.err, 2)} px · drawn width ${fmt(pw, 2)} px vs gap ${fmt(cand.d.gap_px, 2)} px`,
+      el('br'), el('span', { class: 'snapnote' }, ''));
+    if (tsnap && tsnap.checked) {
+      const want = c.rank, idx = cand.idx;
+      fetch(`/overlay/${SHA}/${PAGE}/${idx}/${want}.png?info=1${snapQ()}`).then(r => r.ok ? r.json() : null).then(j => {
+        const n = cand.cap.querySelector('.snapnote');
+        if (n && j && j.snap && cand.idx === idx && cand.list[cand.i].rank === want) n.textContent = j.snap.note;
+      }).catch(() => {});
+    }
   }
 }
 
@@ -167,6 +175,8 @@ function pageEnh() {
 }
 
 // the selected candidate drawn into its bar on the page image (server PNG of the crop box)
+const tsnap = document.getElementById('t-snap');
+function snapQ() { return tsnap && tsnap.checked ? '&snap=1' : ''; }
 function pageCand(c) {
   const old = svg.querySelector('.pagecand');
   if (old) old.remove();
@@ -174,7 +184,7 @@ function pageCand(c) {
   if (!c || !cand || !cand.info || !cand.info.available || (tc && !tc.checked)) return;
   const [x0, y0, x1, y1] = cand.info.crop_box;
   const im = sv('image', { class: 'pagecand', x: x0, y: y0, width: x1 - x0, height: y1 - y0,
-    preserveAspectRatio: 'none', href: `/overlay/${SHA}/${PAGE}/${cand.idx}/${c.rank}.png?scale=6&mode=page` });
+    preserveAspectRatio: 'none', href: `/overlay/${SHA}/${PAGE}/${cand.idx}/${c.rank}.png?scale=6&mode=page${snapQ()}` });
   im.addEventListener('click', () => openBar(cand.idx));
   svg.append(im);
 }
@@ -436,6 +446,13 @@ if (tenh) {
     enhTimer = setTimeout(() => { save(); pageEnh(); }, 80);
   });
 }
+if (tsnap) {
+  tsnap.checked = localStorage.getItem('viewer.snap') === '1';
+  tsnap.addEventListener('change', () => {
+    localStorage.setItem('viewer.snap', tsnap.checked ? '1' : '0');
+    if (cand && cand.list) candStep(0);
+  });
+}
 const tcand = document.getElementById('t-cand');
 if (tcand) {
   tcand.checked = localStorage.getItem('viewer.pagecand') !== '0';
@@ -463,6 +480,7 @@ document.addEventListener('keydown', ev => {
   else if (k === 'w') { tw.checked = !tw.checked; sync(); }
   else if (k === 'd' && enhDeep) { enhDeep.checked = !enhDeep.checked; enhDeep.dispatchEvent(new Event('change')); }
   else if (k === 'e' && tenh) { tenh.checked = !tenh.checked; tenh.dispatchEvent(new Event('change')); }
+  else if (k === 's' && tsnap) { tsnap.checked = !tsnap.checked; tsnap.dispatchEvent(new Event('change')); }
   else if (k === 'o' && tcand) { tcand.checked = !tcand.checked; tcand.dispatchEvent(new Event('change')); }
   else if (k === 'Escape' && selIdx !== null) clearSel();
   else return;

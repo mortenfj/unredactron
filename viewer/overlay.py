@@ -158,7 +158,7 @@ PAGE_TEXT_RGBA = (150, 18, 60, 255)
 
 
 def overlay_png(con, sha: str, page_no: int, idx: int, rank: int, scale: int,
-                on_page: bool = False) -> tuple[bytes, dict] | None:
+                on_page: bool = False, snap: bool = False) -> tuple[bytes, dict] | None:
     """(PNG, info) for candidate `rank` (1-based) of a cleared bar; None if not allowed / missing.
     on_page: a transparent PNG of the crop box for laying over the page image (the bar painted light,
     the candidate in dark ink, no page pixels or pen marks)."""
@@ -183,6 +183,14 @@ def overlay_png(con, sha: str, page_no: int, idx: int, rank: int, scale: int,
     x0, y0, x1, y1 = data.crop_box(bar, gray.shape[1], gray.shape[0])
     full = f"{cand['prefix']}{c.get('text') or ''}{cand['suffix']}"
     pl = placement(con, sha, page_no, idx, {**cand, "text_for_bounds": full}, bar, size)
+    sn = None
+    if snap:
+        from . import snap as snapmod
+        sn = snapmod.snap(con, sha, page_no, bar, _font(cand["font"] or "", size), full,
+                          pl["left_pen"], pl["baseline"], EDGE_SLACK_PX)
+        if sn:
+            pl = {**pl, "left_pen": pl["left_pen"] + sn["dx"], "baseline": pl["baseline"] + sn["dy"],
+                  "note": pl["note"] + " " + sn["note"]}
     im = Image.fromarray(gray[y0:y1, x0:x1]).convert("RGBA")
     im = im.resize((im.width * scale, im.height * scale), Image.NEAREST)
     layer = Image.new("RGBA", im.size, (0, 0, 0, 0))
@@ -200,7 +208,8 @@ def overlay_png(con, sha: str, page_no: int, idx: int, rank: int, scale: int,
     if on_page:
         buf = io.BytesIO()
         layer.save(buf, "PNG")
-        return buf.getvalue(), {"rank": rank, "crop_box": [x0, y0, x1, y1], "scale": scale}
+        return buf.getvalue(), {"rank": rank, "crop_box": [x0, y0, x1, y1], "scale": scale,
+                                "note": pl["note"], "snap": sn}
     gap = float(cand["gap_px"] or 0)
     for px in (pl["left_pen"], pl["left_pen"] + gap):
         sx = round((px - x0) * scale)
@@ -211,7 +220,7 @@ def overlay_png(con, sha: str, page_no: int, idx: int, rank: int, scale: int,
     out.save(buf, "PNG")
     info = {"rank": rank, "method": pl["method"], "note": pl["note"] + (f" Drawn at {snote}." if snote else ""),
             "pillow_width_px": round((_length(font, full) or 0) / scale, 2), "gap_px": cand["gap_px"],
-            "crop_box": [x0, y0, x1, y1], "scale": scale}
+            "crop_box": [x0, y0, x1, y1], "scale": scale, "snap": sn}
     return buf.getvalue(), info
 
 

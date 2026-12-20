@@ -455,3 +455,19 @@ def test_draw_size_measured_from_visible_words_on_untrusted_fit():
     assert abs(size - 12.0) < 0.05 and "measured" in note
     size, note = overlay.draw_size(con, "s", 0, bar, {"font": "times", "size_px": 16.0, "fit_quality": "exact"})
     assert size == 16.0 and note == ""
+
+
+def test_placement_keeps_drawn_ink_inside_the_bar():
+    import sqlite3
+    from viewer import overlay
+    f = overlay._font("times", 14.0)
+    if f is None:
+        return
+    bar = {"x": 100, "y": 50, "w": 120, "h": 16, "left_px": 100.0, "right_px": 220.0, "bottom_px": 66.0}
+    cand = {"font": "times", "size_px": 14.0, "gap_px": 120.0, "gap_status": "line_end",
+            "left_px": 90.0, "text_for_bounds": "Sample Text"}            # pen 10 px left of the bar, no space
+    pl = overlay.placement(sqlite3.connect(":memory:"), "s", 0, 0, cand, bar, 14.0)
+    ink_l = pl["left_pen"] + f.getbbox("Sample Text", anchor="ls")[0]
+    assert abs(ink_l - 100.0) < 0.01 and "moved right" in pl["note"]
+    pl = overlay.placement(sqlite3.connect(":memory:"), "s", 0, 0, {**cand, "left_px": 99.5, "text_for_bounds": " Sample"}, bar, 14.0)
+    assert pl["left_pen"] == 99.5 and "moved" not in pl["note"]      # space + bearing: ink already inside

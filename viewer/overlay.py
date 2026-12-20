@@ -69,6 +69,7 @@ def _length(font, text: str) -> float | None:
 
 
 TRUSTED_FITS = ("exact", "good")
+EDGE_SLACK_PX = 0.75    # how far real glyph ink may peek out past a bar edge (sub-pixel sliver)
 
 
 def draw_size(con, sha: str, page_no: int, bar, cand: dict) -> tuple[float, str]:
@@ -121,14 +122,35 @@ def placement(con, sha: str, page_no: int, idx: int, cand: dict, bar, size: floa
                 "note": "Placed at the measured pens (gap table agrees with the candidate fit)."}
     left = bar["left_px"] if bar["left_px"] is not None else bar["x"]
     right = bar["right_px"] if bar["right_px"] is not None else bar["x"] + bar["w"]
-    lp = (left + right) / 2 - float(cand["gap_px"] or 0) / 2
+    if cand.get("left_px") is not None:       # the generator's left pen, measured from the visible ink
+        lp, how = float(cand["left_px"]), "text starts at the measured left pen"
+    else:
+        lp, how = (left + right) / 2 - float(cand["gap_px"] or 0) / 2, "gap centred on the bar"
     if same_spec and g["baseline"] is not None:
         base, bnote = float(g["baseline"]), "baseline from the gap table"
     else:
         bottom = bar["bottom_px"] if bar["bottom_px"] is not None else bar["y"] + bar["h"]
         base, bnote = float(bottom) - 0.21 * size, "baseline estimated from the bar's bottom edge"
+    # The hidden text's ink lies under the bar, apart from an edge sliver (EDGE_SLACK_PX). If the drawn ink
+    # would stick out further where the page shows nothing, the pen is wrong there: move it inside.
+    f = _font(cand["font"] or "", size)
+    if f is not None and cand.get("text_for_bounds"):
+        t = cand["text_for_bounds"]
+        core = t.strip()
+        try:   # ink extent of the glyphs only (getbbox counts leading spaces as box, not ink)
+            lead = f.getlength(t[:len(t) - len(t.lstrip())])
+            cl, _, cr, _ = f.getbbox(core, anchor="ls") if core else (0, 0, 0, 0)
+            l, r = lead + cl, lead + cr
+        except (RuntimeError, ValueError, OSError):
+            l = r = None
+        if l is not None:
+            bx0, bx1 = float(bar["x"]), float(bar["x"] + bar["w"])
+            if lp + l < bx0 - EDGE_SLACK_PX:
+                lp, how = bx0 - l, how + ", moved right so the ink starts at the bar's left edge"
+            elif lp + r > bx1 + EDGE_SLACK_PX and (bx1 - r) >= bx0 - l - EDGE_SLACK_PX:
+                lp, how = bx1 - r, how + ", moved left so the ink ends at the bar's right edge"
     return {"left_pen": lp, "baseline": base, "method": "centred",
-            "note": f"Approximate: exact pens not available, gap centred on the bar; {bnote}."}
+            "note": f"Approximate: {how}; {bnote}."}
 
 
 PAGE_FILL_RGBA = (255, 247, 214, 240)   # on-page mode: the bar painted light, text drawn in dark ink
@@ -159,7 +181,8 @@ def overlay_png(con, sha: str, page_no: int, idx: int, rank: int, scale: int,
     if gray is None:
         return None
     x0, y0, x1, y1 = data.crop_box(bar, gray.shape[1], gray.shape[0])
-    pl = placement(con, sha, page_no, idx, cand, bar, size)
+    full = f"{cand['prefix']}{c.get('text') or ''}{cand['suffix']}"
+    pl = placement(con, sha, page_no, idx, {**cand, "text_for_bounds": full}, bar, size)
     im = Image.fromarray(gray[y0:y1, x0:x1]).convert("RGBA")
     im = im.resize((im.width * scale, im.height * scale), Image.NEAREST)
     layer = Image.new("RGBA", im.size, (0, 0, 0, 0))
@@ -167,8 +190,7 @@ def overlay_png(con, sha: str, page_no: int, idx: int, rank: int, scale: int,
     if on_page:
         bx0, by0 = (bar["x"] - x0) * scale, (bar["y"] - y0) * scale
         dr.rectangle([bx0, by0, bx0 + bar["w"] * scale - 1, by0 + bar["h"] * scale - 1], fill=PAGE_FILL_RGBA)
-    # prefix/suffix: the spaces (or nothing) between the visible words and the hidden text
-    full = f"{cand['prefix']}{c.get('text') or ''}{cand['suffix']}"
+    # prefix/suffix: the spaces (or nothing) between the visible words and the hidden text (full, above)
     lx = (pl["left_pen"] - x0) * scale
     by = (pl["baseline"] - y0) * scale
     try:

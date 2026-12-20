@@ -483,6 +483,8 @@ def bar_candidates(con, sha: str, page_no: int, idx: int) -> dict | None:
         "n_fit_by_tier": _json_obj(r["n_fit_by_tier"]) if "n_fit_by_tier" in keys else {},
         "fit_quality": r["fit_quality"] if "fit_quality" in keys else None,
         "pixel_status": r["pixel_status"] if "pixel_status" in keys else None,
+        "left_px": r["left_px"] if "left_px" in keys else None,
+        "right_px": r["right_px"] if "right_px" in keys else None,
         "candidates": out_c, "extra_scores": extra,
     }
 

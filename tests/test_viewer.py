@@ -436,3 +436,22 @@ def test_candidate_pixel_fields_known():
     """Pixel evidence fields are shown in their own column, not as raw extra scores."""
     from viewer.data import CAND_KNOWN_KEYS
     assert {"loglik_ratio", "best_offset_px", "posterior"} <= CAND_KNOWN_KEYS
+
+
+def test_draw_size_measured_from_visible_words_on_untrusted_fit():
+    import sqlite3
+    from viewer import overlay
+    con = sqlite3.connect(":memory:")
+    con.execute("CREATE TABLE words (doc_sha256, page_no, idx, text, x0, y0, x1, y1, block, line, wordno, line_id)")
+    f = overlay._font("times", 100.0)
+    if f is None:
+        return
+    for i, t in enumerate(["Sample", "Words"]):          # drawn at a true size of 12 px
+        w = overlay._length(f, t) * 0.12
+        con.execute("INSERT INTO words (doc_sha256, page_no, text, x0, y0, x1, y1) VALUES ('s', 0, ?, ?, 100, ?, 112)",
+                    (t, 10 + 80 * i, 10 + 80 * i + w))
+    bar = {"x": 200, "y": 99, "w": 60, "h": 15}
+    size, note = overlay.draw_size(con, "s", 0, bar, {"font": "times", "size_px": 16.0, "fit_quality": "poor"})
+    assert abs(size - 12.0) < 0.05 and "measured" in note
+    size, note = overlay.draw_size(con, "s", 0, bar, {"font": "times", "size_px": 16.0, "fit_quality": "exact"})
+    assert size == 16.0 and note == ""

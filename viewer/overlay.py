@@ -15,6 +15,7 @@ Only bars that data.bar_candidates returns (purpose non_victim_likely) are ever 
 from __future__ import annotations
 
 import io
+import statistics
 from functools import lru_cache
 from pathlib import Path
 
@@ -67,6 +68,39 @@ def _length(font, text: str) -> float | None:
         return None
 
 
+TRUSTED_FITS = ("exact", "good")
+
+
+def draw_size(con, sha: str, page_no: int, bar, cand: dict) -> tuple[float, str]:
+    """(size_px, note) to draw candidates at. On an exact/good line fit: the fitted size. Otherwise the
+    fitted size is unreliable (often a fallback), so measure the page: the visible words on the bar's
+    line (else nearby lines), rendered in the candidate font, give size = median(box width / text width)."""
+    size = float(cand["size_px"] or 16.0)
+    if cand.get("fit_quality") in TRUSTED_FITS or "words" not in data._tables(con):
+        return size, ""
+    f = _font(cand["font"] or "", 100.0)
+    if f is None:
+        return size, ""
+    y0, h = float(bar["y"]), float(bar["h"])
+    for lo, hi in ((y0 - 0.25 * h, y0 + 1.25 * h), (y0 - 3 * h, y0 + 4 * h)):
+        rows = con.execute("SELECT text, x0, x1 FROM words WHERE doc_sha256=? AND page_no=? "
+                           "AND (y0+y1)/2 BETWEEN ? AND ? AND (x1 <= ? OR x0 >= ?)",
+                           (sha, page_no, lo, hi, bar["x"], bar["x"] + bar["w"])).fetchall()
+        ratios = []
+        for t, a, b in rows:
+            t = (t or "").strip()
+            if len(t) >= 3 and b > a:
+                L = _length(f, t)
+                if L:
+                    ratios.append(100.0 * (b - a) / L)
+        if len(ratios) >= 2 or (ratios and lo > y0 - h):
+            est = statistics.median(ratios)
+            if 6.0 <= est <= 60.0:
+                return est, (f"size {est:.1f} px measured from {len(ratios)} visible word(s) "
+                             f"(line fit is {cand.get('fit_quality') or 'unknown'}; fitted size {size:g} px not trusted)")
+    return size, ""
+
+
 def _gap_row(con, sha: str, page_no: int, idx: int):
     if "bar_gap" not in data._tables(con):
         return None
@@ -74,12 +108,12 @@ def _gap_row(con, sha: str, page_no: int, idx: int):
                        "WHERE doc_sha256=? AND page_no=? AND idx=?", (sha, page_no, idx)).fetchone()
 
 
-def placement(con, sha: str, page_no: int, idx: int, cand: dict, bar) -> dict:
+def placement(con, sha: str, page_no: int, idx: int, cand: dict, bar, size: float | None = None) -> dict:
     """{left_pen, baseline, method, note} for the gap of a cleared bar's candidate row."""
     g = _gap_row(con, sha, page_no, idx)
     same_spec = (g is not None and g["font"] == cand["font"] and g["size_px"] is not None
                  and cand["size_px"] is not None and abs(g["size_px"] - cand["size_px"]) < 1e-3)
-    size = float(cand["size_px"] or 16.0)
+    size = float(size or cand["size_px"] or 16.0)
     if (same_spec and g["status"] == "ok" and cand.get("gap_status") == "ok"
             and g["left_pen"] is not None and g["gap_px"] is not None and cand["gap_px"] is not None
             and abs(g["gap_px"] - cand["gap_px"]) <= GAP_MATCH_PX and g["baseline"] is not None):
@@ -117,14 +151,15 @@ def overlay_png(con, sha: str, page_no: int, idx: int, rank: int, scale: int,
     if not 1 <= rank <= len(items):
         return None
     c = items[rank - 1]
-    font = _font(cand["font"] or "", float(cand["size_px"] or 16.0) * scale)
+    size, snote = draw_size(con, sha, page_no, bar, cand)
+    font = _font(cand["font"] or "", size * scale)
     if font is None:
         return None
     gray = data._gray(con, sha, page_no)
     if gray is None:
         return None
     x0, y0, x1, y1 = data.crop_box(bar, gray.shape[1], gray.shape[0])
-    pl = placement(con, sha, page_no, idx, cand, bar)
+    pl = placement(con, sha, page_no, idx, cand, bar, size)
     im = Image.fromarray(gray[y0:y1, x0:x1]).convert("RGBA")
     im = im.resize((im.width * scale, im.height * scale), Image.NEAREST)
     layer = Image.new("RGBA", im.size, (0, 0, 0, 0))
@@ -152,7 +187,7 @@ def overlay_png(con, sha: str, page_no: int, idx: int, rank: int, scale: int,
     out = Image.alpha_composite(im, layer).convert("RGB")
     buf = io.BytesIO()
     out.save(buf, "PNG")
-    info = {"rank": rank, "method": pl["method"], "note": pl["note"],
+    info = {"rank": rank, "method": pl["method"], "note": pl["note"] + (f" Drawn at {snote}." if snote else ""),
             "pillow_width_px": round((_length(font, full) or 0) / scale, 2), "gap_px": cand["gap_px"],
             "crop_box": [x0, y0, x1, y1], "scale": scale}
     return buf.getvalue(), info
@@ -166,14 +201,15 @@ def overlay_info(con, sha: str, page_no: int, idx: int, cand: dict) -> dict | No
     rec = data.bar_record(con, sha, page_no, idx)
     if rec is None or rec[1] not in data.CANDIDATE_OK:
         return None
-    font = _font(cand["font"] or "", float(cand["size_px"] or 16.0) * WIDTH_SCALE)  # large: hinting ~ off
+    size, snote = draw_size(con, sha, page_no, rec[0], cand)
+    font = _font(cand["font"] or "", size * WIDTH_SCALE)  # large: hinting ~ off
     if font is None:
         return {"available": False, "note": f"Font '{cand['font']}' is not installed in the viewer."}
     meta = data.page_meta(con, sha, page_no)
-    pl = placement(con, sha, page_no, idx, cand, rec[0])
+    pl = placement(con, sha, page_no, idx, cand, rec[0], size)
     widths = []
     for c in cand["candidates"]:
         w = _length(font, f"{cand['prefix']}{c.get('text') or ''}{cand['suffix']}")
         widths.append(None if w is None else round(w / WIDTH_SCALE, 2))
-    return {"available": True, "method": pl["method"], "note": pl["note"],
+    return {"available": True, "method": pl["method"], "note": pl["note"] + (f" Drawn at {snote}." if snote else ""),
             "crop_box": data.crop_box(rec[0], meta["img_w"], meta["img_h"]), "pillow_widths": widths}

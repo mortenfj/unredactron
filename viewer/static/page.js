@@ -209,7 +209,8 @@ function renderCandidates(sec, ov) {
     el('div', { class: 'cap' }, 'source: ' + sec.source),
     el('p', { class: 'hyp' }, el('b', {}, 'Hypotheses'),
       'These fit the width; width alone cannot identify the text. Trust levels: ',
-      el('span', { class: 'evl t-supported' }, 'Supported'), ' seen in the corpus and its person is named on the line or page; ',
+      el('span', { class: 'evl t-supported' }, 'Supported'), ' seen in the corpus and its person is named on the line or page ' +
+      '(on the realistic self-test, a Supported top candidate was right only 53-62% of the time); ',
       el('span', { class: 'evl t-plausible' }, 'Plausible'), ' one of the two; ',
       el('span', { class: 'evl t-width_only' }, 'Fits (width only)'), ' neither. ',
       'Pixels: log-likelihood ratio of the page pixels at the gap edges under this text vs. a typical one ',
@@ -268,11 +269,18 @@ function renderCandidates(sec, ov) {
   const glm = d.glm;
   t.append(el('tr', {}, ...['#', 'text', 'trust', 'pixels', ...(glm ? ['GLM'] : []), 'err px', 'ctx', 'page', 'docs', ...extra, 'fits', 'prior', 'source']
     .map(h => el('th', h === 'GLM' ? { title: 'GLM context opinion: information only, not evidence' } : {}, h))));
+  // pixel ties: fitting candidates whose pixel score equals this one's (their differing letters are hidden)
+  const llrs = all.filter(c => c.fits && typeof c.loglik_ratio === 'number').map(c => c.loglik_ratio);
+  const ties = c => typeof c.loglik_ratio !== 'number' ? 0 : llrs.filter(v => Math.abs(v - c.loglik_ratio) < 0.05).length - 1;
   list.forEach((c, k) => {
+    const nt = c.fits ? ties(c) : 0;
     const tr = el('tr', { class: c.fits ? '' : 'nofit' },
       el('td', {}, c.rank), el('td', { class: 'cand' }, c.text),
       el('td', {}, el('span', { class: 'evl t-' + (c.evidence_tier || 'width_only') + (c.fits ? '' : ' no') }, c.evidence_label)),
-      llrCell(c.loglik_ratio),
+      nt > 0 && Math.abs(c.loglik_ratio) > 3
+        ? (() => { const td = llrCell(c.loglik_ratio); td.append(el('span', { class: 'tie', title:
+            `pixels cannot tell this from ${nt} other fitting candidate(s): the letters that differ are hidden` }, ` =${nt}`)); return td; })()
+        : llrCell(c.loglik_ratio),
       ...(glm ? [el('td', { class: 'glmp', title: 'GLM: chance this fits the visible context (information only)' },
         glm.p[c.text] === undefined ? '' : Math.round(100 * glm.p[c.text]) + '%')] : []),
       el('td', {}, fmt(c.err, 2)),

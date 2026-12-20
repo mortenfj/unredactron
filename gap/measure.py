@@ -83,6 +83,12 @@ class PageState:
             out += self.lines[lid]
         return out
 
+    def word_gap(self, lid) -> float:
+        """Median ink gap between neighbouring words on a line (justified lines stretch it); 0 if unknown."""
+        ws = sorted(self.by_line.get(lid, []), key=lambda w: w.x0)
+        g = [b.x0 - a.x1 for a, b in zip(ws, ws[1:]) if 0 < b.x0 - a.x1 < 30]
+        return float(np.median(g)) if len(g) >= 2 else 0.0
+
     def margin_near(self, x: float, exclude: set) -> float | None:
         """Fitted pen of line-initial words that start near x on other lines (block left margin)."""
         pf = self.ensure_fitter()
@@ -91,9 +97,10 @@ class PageState:
             if lid in exclude or not ws:
                 continue
             ws = sorted(ws, key=lambda w: w.x0)
+            tab = max(6.0, 2.0 * self.word_gap(lid))     # tab-like: well beyond this line's own spaces
             for j, w in enumerate(ws):
                 # a column start: line start, or a word after a wide (tab-like) gap
-                if abs(w.x0 - x) <= 4 and len(w.text) >= 2 and (j == 0 or w.x0 - ws[j - 1].x1 > 6
+                if abs(w.x0 - x) <= 4 and len(w.text) >= 2 and (j == 0 or w.x0 - ws[j - 1].x1 > tab
                                                                    or ws[j - 1].text.endswith(":")):
                     firsts.append((lid, w))
         pens = []
@@ -237,7 +244,8 @@ def estimate(page, bar: dict) -> dict | None:
     size = g["size_px"] or 16.0
     sp = g["space_px"] or text_width(spec_for("times", size), " ")
     prefix = "" if "left" in absorbed else None   # hidden text follows the absorbed glyph directly
-    if L is not None and g["lead_px"] is not None and (g.get("left_char") == ":" or g["lead_px"] > sp + 2):
+    line_sp = max([st.word_gap(l) for l in lids] or [0.0])   # ink gap: space plus side bearings
+    if L is not None and g["lead_px"] is not None and (g.get("left_char") == ":" or g["lead_px"] > max(sp, line_sp) + 2):
         # the bar may start a column (e.g. a header value after its label): other lines have a
         # column start at the bar, then the gap starts at that column, not after a space
         m = st.margin_near(geom["x0"], set(lids))

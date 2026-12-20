@@ -202,3 +202,16 @@ def test_absorb_dropped_angle_brackets():
     right = absorb_punct(g2, pens[b + 2], xb, "right", spec, 30, 16.0, sp)
     assert left and left[1] == "<" and abs(left[0] - pens[a + 1]) < 0.5
     assert right and right[1] == ">" and abs(right[0] - pens[b]) < 0.5
+
+
+def test_word_gap_uses_the_lines_own_spacing():
+    # justified line: ink gaps ~6 px; a bar after "at" with a 7 px lead is a stretched space, not a column
+    from types import SimpleNamespace
+    import numpy as np
+    from gap.measure import PageState
+    from render.autofit import OWord
+    xs = [(10, 40), (46, 70), (76, 110), (116, 130)]
+    words = [OWord(i, "word", a, 10, b, 20, 3) for i, (a, b) in enumerate(xs)]
+    st = PageState(SimpleNamespace(words=words, page_no=0, gray=np.full((40, 200), 255, np.uint8)))
+    assert st.word_gap(3) == 6.0
+    assert st.word_gap(9) == 0.0

@@ -417,6 +417,7 @@ def render_page(con, sha: str, page_no: int) -> str | None:
  <label class="tog"><input type="checkbox" id="t-words"><span>text-layer words</span><kbd>w</kbd></label>
  <label class="tog"><input type="checkbox" id="t-cand" checked><span>candidate on page</span><kbd>o</kbd></label>
   <label class="tog" title="slide the drawn candidate to best match the letter fragments visible at the bar edges (alignment aid, not evidence)"><input type="checkbox" id="t-snap"><span>snap to edge ink</span><kbd>s</kbd></label>
+  <label class="tog" title="pipeline render only: show the page gray the pipeline predicts for this candidate in place of the page pixels (flip to compare with the real page)"><input type="checkbox" id="t-expected"><span>expected</span><kbd>x</kbd></label>
  <span class="enhctl"><label class="tog"><input type="checkbox" id="t-enh"><span>enhance edges</span><kbd>e</kbd></label>
   <select id="enh-method" aria-label="enhancement method" title="unmix: divide out the bar's rim; residual: false colour, darker (red) / lighter (blue) than the bar model; gamma: lift shadows">
    <option value="unmix">unmix</option><option value="residual">residual</option><option value="gamma">gamma</option></select>
@@ -438,6 +439,7 @@ def render_page(con, sha: str, page_no: int) -> str | None:
   <dt><kbd>b</kbd> <kbd>w</kbd></dt><dd>toggle bars / words</dd>
   <dt><kbd>,</kbd> <kbd>.</kbd></dt><dd>previous / next candidate overlay</dd>
   <dt><kbd>o</kbd></dt><dd>candidate drawn on the page</dd>
+  <dt><kbd>x</kbd></dt><dd>expected: the pipeline's predicted pixels instead of the page (pipeline renders)</dd>
   <dt><kbd>d</kbd></dt><dd>enhancement: include deep rim pixels (advanced)</dd>
   <dt><kbd>e</kbd></dt><dd>enhance the selected cleared bar's edges (pixels only, nothing drawn in)</dd>
   <dt><kbd>esc</kbd></dt><dd>clear selection</dd></dl></div></aside></div>"""
@@ -560,7 +562,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self._err(403, "restricted by purpose gate")
             res = overlay.overlay_png(con, sha, int(page), int(idx), int(rank), scale,
                                       on_page=query.get("mode", [""])[0] == "page",
-                                      snap=query.get("snap", [""])[0] == "1")
+                                      snap=query.get("snap", [""])[0] == "1",
+                                      expected=query.get("expected", [""])[0] == "1")
         if not res:
             return self._err(404, "no overlay")
         if query.get("info", [""])[0] == "1":

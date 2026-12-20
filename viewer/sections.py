@@ -58,7 +58,7 @@ SECTIONS: list[Section] = [
             _not_yet),
     Section("candidates", "Candidates and evidence", "candidates/ (Phase 3), evidence/ (Phase 4)", True,
             _candidates),
-    Section("overlay", "Candidate overlay", "viewer (Pillow) at the fitted font and size", True, _overlay),
+    Section("overlay", "Candidate overlay", "candidates/renders.py (bar_render, the scorer's own render); else viewer (Pillow) approximation", True, _overlay),
 ]
 
 

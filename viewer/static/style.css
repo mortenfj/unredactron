@@ -590,3 +590,4 @@ a.morelink:hover { text-decoration: underline; }
 table.kv td table.kv, table.kv td table.list { margin: 2px 0; font-size: 11.5px; }
 #panel table.cl td.cand, #panel table.cl th:nth-child(2) { position: sticky; left: 0; background: var(--bg-2); z-index: 1; }
 #panel table.cl th:nth-child(2) { z-index: 2; }
+.ovcap .pipe { color: #8fd3b0; }   /* pipeline render: the scorer's own hypothesis, not an approximation */

@@ -157,9 +157,28 @@ function candShow(i) {
   cand.rows.forEach((r, k) => r.classList.toggle('on', k === i));
   pageCand(c);
   if (cand.img) {
-    cand.img.src = `/overlay/${SHA}/${PAGE}/${cand.idx}/${c.rank}.png?scale=${cand.scale}${snapQ()}`;
+    cand.img.src = `/overlay/${SHA}/${PAGE}/${cand.idx}/${c.rank}.png?scale=${cand.scale}${snapQ()}${expQ()}`;
     // info arrays are indexed by stored rank (all stored rows), not by the filtered list
     const ri = c.rank - 1;
+    const rr = info.renders ? info.renders[ri] : null;
+    const head = [el('b', {}, `${i + 1} / ${cand.list.length}  `), el('span', { class: 'cand' }, c.text), '  ',
+      el('span', { class: 'evl t-' + (c.evidence_tier || 'width_only') + (c.fits ? '' : ' no') }, c.evidence_label)];
+    const expOn = texp && texp.checked;
+    if (rr && rr.status === 'ok') {
+      // pipeline render: the scorer's own rendering, nothing approximated here
+      cand.cap.replaceChildren(...head,
+        el('br'), el('span', { class: 'pipe' }, `Pipeline render: the scorer's own renderer at its best pen ` +
+          `(offset ${raw(rr.offset_px)} px), baseline ${raw(rr.baseline)}, ${raw(rr.font)}/${raw(rr.size_px)} px; ` +
+          'this is exactly the hypothesis the pixels scored.'),
+        el('br'), `render: ${raw(rr.render_method)} · pen ${raw(rr.start_px)} · pixels ${raw(rr.loglik_ratio)} nats · ` +
+          `window ${raw(rr.wx0)},${raw(rr.wy0)} ${raw(rr.w)}×${raw(rr.h)}` +
+          (rr.cand_method && cand.d.method && rr.cand_method !== cand.d.method ? ` · rendered for candidates ${raw(rr.cand_method)}, now ${raw(cand.d.method)}` : ''),
+        el('br'), el('span', { class: 'dim' }, expOn
+          ? 'Expected ON: inside the render window the image shows the gray the pipeline predicts, not the page. Press x to flip back.'
+          : 'Tinted: the hidden text\'s ink as rendered (opacity = ink coverage). Press x for the expected page.'),
+        ...((tsnap && tsnap.checked) ? [el('br'), el('span', { class: 'dim' }, info.snap_note || 'Snap does not apply to pipeline renders (ignored).')] : []));
+      return;
+    }
     const pw = info.pillow_widths ? info.pillow_widths[ri] : null;
     const pen = info.left_pens ? info.left_pens[ri] : null;
     const st = info.stored || {}, d = cand.d;
@@ -173,9 +192,11 @@ function candShow(i) {
     if (note && note.includes('moved')) diffs.push('pen moved to keep the drawn ink inside the bar');
     const snapOn = tsnap && tsnap.checked;
     if (snapOn) diffs.push('snap to edge ink is ON (shifted further)');
-    cand.cap.replaceChildren(
-      el('b', {}, `${i + 1} / ${cand.list.length}  `), el('span', { class: 'cand' }, c.text), '  ',
-      el('span', { class: 'evl t-' + (c.evidence_tier || 'width_only') + (c.fits ? '' : ' no') }, c.evidence_label),
+    const fb = (info.render_fallback_note || 'approximate (Pillow); no pipeline render') +
+      (rr && rr.status === 'stale' ? ' (the stored render is of another text: stale)' : '') +
+      (expOn ? '; expected view needs a pipeline render' : '');
+    cand.cap.replaceChildren(...head,
+      el('br'), el('span', { class: 'warn' }, fb + '.'),
       ...(diffs.length ? [el('br'), el('span', { class: 'warn' }, 'Drawing is an approximation, not the pipeline fit: ' + diffs.join('; ') + '.')] : []),
       el('br'), `pipeline (stored): err ${raw(c.err)} px, width = gap + err = ${raw(pipeW)} px · ${raw(st.font)} ` +
         `size_px ${raw(st.size_px)} · left_px ${raw(st.left_px)} · gap_px ${raw(st.gap_px)}`,
@@ -220,6 +241,8 @@ function pageEnh() {
 // the selected candidate drawn into its bar on the page image (server PNG of the crop box)
 const tsnap = document.getElementById('t-snap');
 function snapQ() { return tsnap && tsnap.checked ? '&snap=1' : ''; }
+const texp = document.getElementById('t-expected');
+function expQ() { return texp && texp.checked ? '&expected=1' : ''; }
 function pageCand(c) {
   const old = svg.querySelector('.pagecand');
   if (old) old.remove();
@@ -227,7 +250,7 @@ function pageCand(c) {
   if (!c || !cand || !cand.info || !cand.info.available || (tc && !tc.checked)) return;
   const [x0, y0, x1, y1] = cand.info.crop_box;
   const im = sv('image', { class: 'pagecand', x: x0, y: y0, width: x1 - x0, height: y1 - y0,
-    preserveAspectRatio: 'none', href: `/overlay/${SHA}/${PAGE}/${cand.idx}/${c.rank}.png?scale=6&mode=page${snapQ()}` });
+    preserveAspectRatio: 'none', href: `/overlay/${SHA}/${PAGE}/${cand.idx}/${c.rank}.png?scale=6&mode=page${snapQ()}${expQ()}` });
   im.addEventListener('click', () => openBar(cand.idx));
   svg.append(im);
 }
@@ -295,7 +318,7 @@ function renderCandidates(sec, ov) {
   cand = { d, list, i: 0, idx: selIdx, rows: [], info: (ov && ov.data) || {}, img: null, cap: null };
   // overlay
   const info = cand.info;
-  box.append(el('h3', {}, 'Overlay (approximate drawing)', el('span', { class: 'keys-i' }, el('kbd', {}, ','), ' ', el('kbd', {}, '.'))));
+  box.append(el('h3', {}, info.n_render ? 'Overlay (pipeline render)' : 'Overlay (approximate drawing)', el('span', { class: 'keys-i' }, el('kbd', {}, ','), ' ', el('kbd', {}, '.'))));
   if (info.available) {
     const [x0, , x1] = info.crop_box;
     // render at roughly 2x the panel width, shown fitted to the panel; click for full size
@@ -307,7 +330,13 @@ function renderCandidates(sec, ov) {
     prev.addEventListener('click', () => candStep(-1));
     next.addEventListener('click', () => candStep(1));
     cand.cap = el('div', { class: 'ovcap' });
-    box.append(el('div', { class: 'crop ov' }, cand.img), el('div', { class: 'ovnav' }, prev, cand.cap, next),
+    box.append(el('div', { class: 'crop ov' }, cand.img), el('div', { class: 'ovnav' }, prev, cand.cap, next));
+    if (info.n_render) box.append(el('p', { class: 'cap' },
+      `Pipeline render for ${info.n_render} of ${(info.renders || []).length} stored candidates: the scorer's own renderer ` +
+      'at its best pen, tinted where the hidden text has ink; toggle expected (x) to see the page the pipeline predicts. ' +
+      'Candidates without a render fall back to the Pillow drawing, marked approximate. ',
+      el('b', { class: 'c-a' }, '┆ gap start / end')));
+    else box.append(
       el('p', { class: 'cap' + (info.method === 'measured' ? '' : ' warn') },
         'Not the pipeline result: drawn with Pillow (not the pipeline renderer). ',
         info.method === 'measured' ? 'Placed at the measured pens. '
@@ -550,6 +579,13 @@ if (tsnap) {
     if (cand && cand.list) candStep(0);
   });
 }
+if (texp) {
+  texp.checked = localStorage.getItem('viewer.expected') === '1';
+  texp.addEventListener('change', () => {
+    localStorage.setItem('viewer.expected', texp.checked ? '1' : '0');
+    if (cand && cand.list) candStep(0);
+  });
+}
 const tcand = document.getElementById('t-cand');
 if (tcand) {
   tcand.checked = localStorage.getItem('viewer.pagecand') !== '0';
@@ -578,6 +614,7 @@ document.addEventListener('keydown', ev => {
   else if (k === 'd' && enhDeep) { enhDeep.checked = !enhDeep.checked; enhDeep.dispatchEvent(new Event('change')); }
   else if (k === 'e' && tenh) { tenh.checked = !tenh.checked; tenh.dispatchEvent(new Event('change')); }
   else if (k === 's' && tsnap) { tsnap.checked = !tsnap.checked; tsnap.dispatchEvent(new Event('change')); }
+  else if (k === 'x' && texp) { texp.checked = !texp.checked; texp.dispatchEvent(new Event('change')); }
   else if (k === 'o' && tcand) { tcand.checked = !tcand.checked; tcand.dispatchEvent(new Event('change')); }
   else if (k === 'Escape' && selIdx !== null) clearSel();
   else return;

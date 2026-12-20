@@ -527,6 +527,79 @@ def bar_candidates(con, sha: str, page_no: int, idx: int) -> dict | None:
     }
 
 
+# Pipeline renders (bar_render, written by candidates/renders.py): the scorer's own rendering of a
+# candidate at its best pen. Served only for cleared bars (the bar_candidates gate) and only while the
+# stored text still equals the candidate at that rank.
+RENDER_META = ("rank", "text", "cand_method", "render_method", "wx0", "wy0", "w", "h", "start_px", "offset_px",
+               "baseline", "font", "size_px", "loglik_ratio")
+
+
+def _render_rows(con, sha: str, page_no: int, idx: int, rank: int | None, blobs: bool):
+    if "bar_render" not in _tables(con):
+        return []
+    have = _cols(con, "bar_render")
+    want = [c for c in RENDER_META + (("ink", "pred") if blobs else ()) if c in have]
+    if not {"rank", "text", "wx0", "wy0", "w", "h"} <= set(want):
+        return []
+    q = (f"SELECT {', '.join(want)} FROM bar_render WHERE doc_sha256=? AND page_no=? AND idx=?"
+         + (" AND rank=?" if rank is not None else "") + " ORDER BY rank")
+    args = (sha, page_no, idx) + ((rank,) if rank is not None else ())
+    return [dict(zip(want, r)) for r in con.execute(q, args).fetchall()]
+
+
+def _cand_text(cand: dict, rank: int) -> str | None:
+    for c in cand["candidates"]:
+        if c.get("rank") == rank:
+            return c.get("text") or ""
+    return None
+
+
+def bar_render_lookup(con, sha: str, page_no: int, idx: int, rank: int,
+                      cand: dict | None = None) -> tuple[dict | None, str | None]:
+    """(row, status) for candidate `rank` of a cleared bar. status: "ok" (row returned, with ink/pred),
+    "stale" (a row exists but its text is not the current candidate at that rank), "missing" (no row or
+    no table); None when the bar is not cleared or the rank does not exist (no row ever returned then)."""
+    cand = cand if cand is not None else bar_candidates(con, sha, page_no, idx)   # the purpose gate
+    if cand is None or cand["status"] != "ok":
+        return None, None
+    text = _cand_text(cand, rank)
+    if text is None:
+        return None, None
+    rows = _render_rows(con, sha, page_no, idx, rank, blobs=True)
+    if not rows:
+        return None, "missing"
+    r = rows[0]
+    if (r["text"] or "") != text:
+        return None, "stale"
+    return r, "ok"
+
+
+def bar_render(con, sha: str, page_no: int, idx: int, rank: int) -> dict | None:
+    """The stored pipeline render of candidate `rank` of a cleared bar, or None (restricted, unclassified,
+    no candidates, no render, or stale: the text no longer matches; see bar_render_lookup for which)."""
+    return bar_render_lookup(con, sha, page_no, idx, rank)[0]
+
+
+def bar_render_meta(con, sha: str, page_no: int, idx: int, cand: dict | None = None) -> dict[int, dict]:
+    """{rank: {status, ...numbers}} for every stored candidate of a cleared bar, without the images or
+    the stored text. Empty for a bar that is not cleared."""
+    cand = cand if cand is not None else bar_candidates(con, sha, page_no, idx)
+    if cand is None or cand["status"] != "ok":
+        return {}
+    rows = {r["rank"]: r for r in _render_rows(con, sha, page_no, idx, None, blobs=False)}
+    out = {}
+    for c in cand["candidates"]:
+        rk = c.get("rank")
+        r = rows.get(rk)
+        if r is None:
+            out[rk] = {"status": "missing"}
+        elif (r["text"] or "") != (c.get("text") or ""):
+            out[rk] = {"status": "stale"}
+        else:
+            out[rk] = {"status": "ok", **{k: v for k, v in r.items() if k not in ("text", "rank")}}
+    return out
+
+
 def candidate_bars(con) -> list[dict]:
     """Cleared bars with a candidate row, lowest ambiguity first (list page)."""
     if not _has_candidates(con):

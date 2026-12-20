@@ -85,7 +85,11 @@ EDGE_B_LO = 0.02         # bar coverage above which a pixel counts as an edge pi
 # 99.6% of compared pixels, |r| <= 2 for 99.85%, > 20 for 0.12% -> sigma at its 0.5 floor, eps ~ 1e-3.
 # tau and the width scale were fitted together on half the dev docs (softmax log-loss of the truth
 # among the reranked candidates) and checked on the other half.
-DEFAULT_NOISE = NoiseModel()
+# pixels-v2: partly covered bar pixels get sd 4 levels. Real bar edges miss the coverage model by 3-8
+# levels on about a third of ink-free edge pixels (cleared bars, exact/good fits; fully visible pixels
+# always match), and at sd 0.5 a few such pixels out-voted clear glyph tips. Chosen on the e2e tune half
+# with real-like edges (candidates.pixtune: top-1 27% -> 31%, truth llr < -3 on exact/good 4.8% -> 1.6%).
+DEFAULT_NOISE = NoiseModel(sigma_edge=4.0)
 # width log-likelihood sd = WIDTH_SCALE * estimator sigma (floor WIDTH_FLOOR px); fitted with tau
 WIDTH_SCALE = 5.0
 WIDTH_FLOOR = 0.05
@@ -587,7 +591,7 @@ def context_from_page(page, bar: dict, est: dict | None = None, font: str | None
                        sigma_left=side_sd(lr, L, "pen_end", "left"), sigma_right=side_sd(rr, R, "pen_start", "right"))
 
 
-METHOD = "pixels-v1"
+METHOD = "pixels-v2"
 
 
 def is_bold(font: str | None) -> bool:

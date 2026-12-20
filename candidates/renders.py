@@ -8,6 +8,8 @@ scorer's own window, and stores two small images per candidate:
 
   ink   the hidden text's ink coverage alone (0 none .. 255 full)
   pred  the page gray the pipeline predicts there (bar + visible runs + hidden text)
+  cov   the fitted bar's coverage of each window pixel (0 .. 255); 255 = fully hidden, so the viewer can
+        draw ink there faint and ink the bar leaves (partly) uncovered bright
 
 Only bars with a bar_candidates row (cleared by the purpose gate) are rendered; nothing else is read
 out of the page. Rows are keyed by the candidate's stored rank and carry its text, so the viewer can
@@ -30,14 +32,21 @@ from render.autofit import DB, load_db_page
 
 from . import generate as G
 
-RENDER_METHOD = "pixels-v2-render-1"
+RENDER_METHOD = "pixels-v3-render-2"
 K = 5
 
 DDL = """CREATE TABLE IF NOT EXISTS bar_render (
   doc_sha256 TEXT, page_no INTEGER, idx INTEGER, rank INTEGER, text TEXT, cand_method TEXT,
   render_method TEXT, wx0 INTEGER, wy0 INTEGER, w INTEGER, h INTEGER, start_px REAL, offset_px REAL,
   baseline INTEGER, font TEXT, size_px REAL, loglik_ratio REAL, ink BLOB, pred BLOB, created REAL,
-  PRIMARY KEY (doc_sha256, page_no, idx, rank))"""
+  cov BLOB, PRIMARY KEY (doc_sha256, page_no, idx, rank))"""
+
+
+def ensure_table(con) -> None:
+    con.execute(DDL)
+    if "cov" not in {r[1] for r in con.execute("PRAGMA table_info(bar_render)")}:
+        con.execute("ALTER TABLE bar_render ADD COLUMN cov BLOB")
+    con.commit()
 
 
 def _png(a: np.ndarray) -> bytes:
@@ -80,15 +89,15 @@ def render_bar(page, bar: dict, row: dict, k: int = K) -> list[dict]:
         out.append({"rank": rank, "text": c["text"], "wx0": int(scene.wx0), "wy0": int(scene.wy0), "w": int(w),
                     "h": int(h), "start_px": round(start, 4), "offset_px": round(float(r["best_offset_px"]), 4),
                     "baseline": int(scene.ctx.baseline), "font": row["font"], "size_px": row["size_px"],
-                    "loglik_ratio": c.get("loglik_ratio"), "ink": _png(ink), "pred": _png(pred)})
+                    "loglik_ratio": c.get("loglik_ratio"), "ink": _png(ink), "pred": _png(pred),
+                    "cov": _png(scene.B * 255.0)})
     return out
 
 
 def run(db=DB, doc: str | None = None, shard: tuple[int, int] = (0, 1), k: int = K, redo: bool = False) -> dict:
     con = sqlite3.connect(db, timeout=300)
     con.row_factory = sqlite3.Row
-    con.execute(DDL)
-    con.commit()
+    ensure_table(con)
     bars = {(b["doc_sha256"], b["page_no"], b["idx"]): b for b in G.cleared_bars(con, doc)}
     rows = [dict(r) for r in con.execute(
         "SELECT doc_sha256, page_no, idx, method, font, size_px, prefix, suffix, candidates FROM bar_candidates "
@@ -117,10 +126,12 @@ def run(db=DB, doc: str | None = None, shard: tuple[int, int] = (0, 1), k: int =
             rs, n_fail = [], n_fail + 1
         con.execute("DELETE FROM bar_render WHERE doc_sha256=? AND page_no=? AND idx=?", key)
         for x in rs:
-            con.execute("INSERT INTO bar_render VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            con.execute("INSERT INTO bar_render (doc_sha256, page_no, idx, rank, text, cand_method, render_method, "
+                        "wx0, wy0, w, h, start_px, offset_px, baseline, font, size_px, loglik_ratio, ink, pred, "
+                        "created, cov) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                         (*key, x["rank"], x["text"], r["method"], RENDER_METHOD, x["wx0"], x["wy0"], x["w"], x["h"],
                          x["start_px"], x["offset_px"], x["baseline"], x["font"], x["size_px"], x["loglik_ratio"],
-                         x["ink"], x["pred"], time.time()))
+                         x["ink"], x["pred"], time.time(), x["cov"]))
         con.commit()
         n_bars += 1
         n_rend += len(rs)

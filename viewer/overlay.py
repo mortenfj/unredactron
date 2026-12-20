@@ -203,6 +203,8 @@ def _decode_l(blob, w: int, h: int) -> np.ndarray | None:
 
 
 RENDER_FALLBACK = "approximate (Pillow); no pipeline render"
+HIDDEN_COV = 254         # stored bar coverage (0..255) at or above which a pixel is fully hidden (scorer CORE_B)
+HIDDEN_ALPHA = 0.3       # ink strength there, relative to ink the page could show
 SNAP_IGNORED = "Snap does not apply to pipeline renders (ignored): the render is the scorer's own placement."
 
 
@@ -219,7 +221,7 @@ def _png_bytes(im: Image.Image) -> bytes:
 
 def _render_png(gray: np.ndarray, box: list[int], scale: int, bar, cand: dict, rank: int, r: dict,
                 ink: np.ndarray, pred: np.ndarray | None, on_page: bool, expected: bool,
-                snap: bool) -> tuple[bytes, dict]:
+                snap: bool, cov: np.ndarray | None = None) -> tuple[bytes, dict]:
     """Compose the stored pipeline render: the hidden text's ink tinted over the page crop at (wx0, wy0),
     or with expected=True the stored prediction in place of the page pixels inside the render window."""
     x0, y0, x1, y1 = box
@@ -231,8 +233,12 @@ def _render_png(gray: np.ndarray, box: list[int], scale: int, bar, cand: dict, r
     ws = (slice(iy0 - wy0, iy1 - wy0), slice(ix0 - wx0, ix1 - wx0))  # same part, window coordinates
     show_pred = expected and pred is not None and inside
     alpha = np.zeros((ch, cw), np.uint8)
+    faint = cov is not None
     if inside and not show_pred:
-        alpha[cs] = ink[ws]
+        a = ink[ws].astype(np.float64)
+        if faint:   # ink the bar hides completely: faint; ink the bar leaves (partly) uncovered: full strength
+            a = np.where(cov[ws] >= HIDDEN_COV, a * HIDDEN_ALPHA, a)
+        alpha[cs] = np.rint(a).astype(np.uint8)
     start = r.get("start_px")
     anchor = (float(start) - float(r["offset_px"])) if start is not None and r.get("offset_px") is not None \
         else (float(start) if start is not None else None)
@@ -243,9 +249,13 @@ def _render_png(gray: np.ndarray, box: list[int], scale: int, bar, cand: dict, r
             f"{r.get('font')} {r.get('size_px')} px.")
     if expected and pred is None:
         note += " No stored prediction for this render: page pixels shown."
+    if not show_pred:
+        note += (" Faint ink: fully hidden by the bar, so the page cannot show it; bright ink: where the bar's "
+                 "edge leaves it (partly) visible." if faint else
+                 " All ink drawn at full strength (this render has no stored bar coverage).")
     info = {"rank": rank, "source": "pipeline", "method": "pipeline", "render_status": "ok", "render": meta,
             "expected": bool(expected), "expected_shown": bool(show_pred), "window_on_crop": bool(inside),
-            "crop_box": [x0, y0, x1, y1], "scale": scale, "snap": None,
+            "crop_box": [x0, y0, x1, y1], "scale": scale, "snap": None, "hidden_faint": bool(faint and not show_pred),
             "snap_note": SNAP_IGNORED if snap else "", "gap_px": cand["gap_px"],
             "gap_start": None if anchor is None else round(anchor, 3),
             "gap_end": None if anchor is None else round(anchor + gap, 3),
@@ -317,7 +327,7 @@ def overlay_png(con, sha: str, page_no: int, idx: int, rank: int, scale: int,
             rstatus = "invalid"
         else:
             return _render_png(gray, box, scale, bar, cand, rank, r, ink, _decode_l(r.get("pred"), r["w"], r["h"]),
-                               on_page, expected, snap)
+                               on_page, expected, snap, _decode_l(r.get("cov"), r["w"], r["h"]))
     rnote = RENDER_FALLBACK + {"stale": " (the stored render is of another text: stale)",
                                "invalid": " (the stored render could not be read)"}.get(rstatus or "", "")
     size, snote = draw_size(con, sha, page_no, bar, cand)

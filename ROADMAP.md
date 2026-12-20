@@ -401,6 +401,27 @@ for at least 90% of name redactions (coverage of the candidate set).
 - Open: the sentence (context) evidence layer; uncertain bars re-gate (`gate/regate.py`, separate table,
   0 unsafe passes on 206 hand-labelled bars, ~1% yield) awaiting the full run and the owner's merge decision.
 
+**Status 2026-12-20 (cand-v8 .. cand-v10, owner spot checks):**
+- Gap: the column snap compares a lead with the line's own word spacing (justified lines were misread as a
+  column start). On justified lines the stretched space is measured from the line's fitted pens
+  (`gap.measure.line_space`) and taken out of the gap on both sides; `blanks()` honours the estimate's
+  suffix. Paired check on 42 hidden words of real justified lines: within 0.25 px 0% -> 97.6%, all within
+  1 px. The synthetic bench and the self-test cannot see this (no justified lines; the self-test hides words
+  only inside multi-word runs): add justified sampling to the self-test.
+- Tiers (cand-v9): Supported needs a passed pixel check (pixels apply and llr > 0); without pixels the
+  maximum is Plausible. Measured on the e2e self-test: Supported with pixels 20/23 tune, 20/27 held; without
+  pixels 7/33. A separation rule and a higher llr threshold were tried and not adopted (no gain on tune).
+  Role words ("contact info") are not name slots.
+- Pixels (pixels-v3, cand-v10): punctuation that touches a bar and was lost by the text layer (">", ".",
+  ")") is recovered next to the bar (`evidence.pixels.recover_edge_glyphs`: glyph pens only outside the gap,
+  so hidden text sticking out stays evidence) and joins the line context (static layer, kerning neighbour).
+  Before: unmodelled ink within 4 px of the bar on 188 of 556 rendered bars.
+- Owner review of 20 Supported bars: the viewer's Pillow drawing was a second renderer (0.3-1.5 px wider,
+  pens off up to 2.6 px), so most complaints were the overlay, not the fit. The viewer now shows the
+  scorer's own render (`candidates.renders`, table bar_render) with an "expected page" toggle; ink the bar
+  hides completely is drawn faint. Remaining real signals found: a likely hyperlink underline under some
+  hidden emails (6 bars, not modelled), bars where the pixels decide nothing (fully covered ink; many ties).
+
 ---
 
 ## Phase 4: Validation (independent evidence, combined into one score)

@@ -538,7 +538,7 @@ def _render_rows(con, sha: str, page_no: int, idx: int, rank: int | None, blobs:
     if "bar_render" not in _tables(con):
         return []
     have = _cols(con, "bar_render")
-    want = [c for c in RENDER_META + (("ink", "pred") if blobs else ()) if c in have]
+    want = [c for c in RENDER_META + (("ink", "pred", "cov") if blobs else ()) if c in have]
     if not {"rank", "text", "wx0", "wy0", "w", "h"} <= set(want):
         return []
     q = (f"SELECT {', '.join(want)} FROM bar_render WHERE doc_sha256=? AND page_no=? AND idx=?"

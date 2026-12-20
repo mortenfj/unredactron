@@ -51,7 +51,7 @@ from . import pool as P
 from . import widths as W
 from .slots import ATTEMPTED, slot_type
 
-METHOD = "cand-v9"
+METHOD = "cand-v10"   # v10: pixels-v3 (punctuation lost next to the bar recovered into the line context)
 # trust tiers (higher = better). corroborated (a duplicate document shows the string) comes later.
 TIER_WIDTH, TIER_PLAUSIBLE, TIER_SUPPORTED, TIER_CORROBORATED = 1, 2, 3, 4
 TIER_NAMES = {TIER_WIDTH: "width_only",          # generated / never seen, no link to the page

@@ -170,3 +170,41 @@ def test_fixed_pitch_font_still_gets_a_baseline():
     out = P.score_scene(sc, ["Pellow", "Quorne"], n_baseline=8, gap_px=6.5 * cw, seed=2)
     assert out["baseline"]["n"] > 0
     assert all(r["loglik_ratio"] is not None for r in out["candidates"])
+
+
+def _edge_line(right_tail: str):
+    """'<kpqzv' + right_tail + ' wrote' with a bar exactly over 'kpqzv'; returns gray, geom, pens, runs."""
+    x0 = 20.0
+    line = "<kpqzv" + right_tail + " wrote"
+    pens = P.render_run(SPEC, line, x0, BASE, np.zeros((70, 400)), 0, 0)
+    L, R = pens[1], pens[6]
+    gray, geom = page_with([(line, x0)], (L, BASE - 13, R, BASE + 4))
+    w0 = pens[len(line) - 5]
+    return gray, geom, L, R, [("<", x0), ("wrote", w0)]
+
+
+def test_edge_glyph_touching_the_bar_is_recovered():
+    gray, geom, L, R, runs = _edge_line(">")
+    found = P.recover_edge_glyphs(gray, geom, SPEC, BASE, L, R, runs)
+    assert [(s, c) for s, c, _, _ in found] == [("right", ">")]
+    assert abs(found[0][2] - R) <= 0.5
+    ctx = P.LineContext(spec=SPEC, baseline=BASE, left_pen=L, right_pen=R, left_char="<", right_char="w", runs=runs)
+    ctx2 = P.with_edge_glyphs(ctx, gray, geom)
+    assert ctx2.right_char == ">" and ctx2.edge_glyphs[0][:2] == ("right", ">") and len(ctx2.runs) == 3
+
+
+def test_nothing_recovered_when_the_neighbours_are_known():
+    gray, geom, L, R, runs = _edge_line(">")
+    runs = runs + [(">", R)]
+    assert P.recover_edge_glyphs(gray, geom, SPEC, BASE, L, R, runs) == []
+
+
+def test_ink_inside_the_gap_is_not_taken_for_a_visible_glyph():
+    # the hidden text is longer than the bar: its last letters stick out right of the bar, inside the gap
+    x0 = 20.0
+    line = "<kpqzvmm wrote"
+    pens = P.render_run(SPEC, line, x0, BASE, np.zeros((70, 400)), 0, 0)
+    L, R = pens[1], pens[8]
+    gray, geom = page_with([(line, x0)], (L, BASE - 13, pens[6] + 3, BASE + 4))
+    runs = [("<", x0), ("wrote", pens[9])]
+    assert P.recover_edge_glyphs(gray, geom, SPEC, BASE, L, R, runs) == []

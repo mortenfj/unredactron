@@ -128,6 +128,7 @@ class LineContext:
     sigma_right: float | None = None  # 1-sigma of right_pen alone
     baseline_source: str = "run"      # run (fitted visible text) | bar (guessed from the bar's bottom edge)
     quality: str | None = None        # worst autofit quality of the neighbour runs: exact | good | fair | poor
+    edge_glyphs: list = field(default_factory=list)  # [(side, char, pen)] recovered by recover_edge_glyphs
 
 
 # --------------------------------------------------------------------------- rendering
@@ -585,13 +586,129 @@ def context_from_page(page, bar: dict, est: dict | None = None, font: str | None
         if abs(r[key] - pen) > 1e-6 and side not in absorbed:
             return None
         return (float(r["iv"]) / 2 + QP[r["quality"]]) / 2
-    return LineContext(spec=spec, baseline=base, left_pen=L, right_pen=R, left_char=left_char,
-                       right_char=right_char, runs=vis, exclude_boxes=ex,
-                       sigma=float(est.get("sigma_px") or 0.5), baseline_source=base_src, quality=quality,
-                       sigma_left=side_sd(lr, L, "pen_end", "left"), sigma_right=side_sd(rr, R, "pen_start", "right"))
+    ctx = LineContext(spec=spec, baseline=base, left_pen=L, right_pen=R, left_char=left_char,
+                      right_char=right_char, runs=vis, exclude_boxes=ex,
+                      sigma=float(est.get("sigma_px") or 0.5), baseline_source=base_src, quality=quality,
+                      sigma_left=side_sd(lr, L, "pen_end", "left"), sigma_right=side_sd(rr, R, "pen_start", "right"))
+    if EDGE_RECOVER:
+        ctx = with_edge_glyphs(ctx, page.gray, fit_bar(page.gray, x, y, w, h, int(bar.get("n_parts") or 1)))
+    return ctx
 
 
-METHOD = "pixels-v2"
+# --------------------------------------------------------------------------- edge glyph recovery
+# Punctuation touching a bar is often lost by the text layer (the word box merges with the bar), so the
+# scene has unexplained ink next to the bar: equal cost for every candidate, and the wrong neighbour
+# character for kerning. Recover it: try each glyph below at each pen OUTSIDE the gap (pens of a visible
+# character cannot lie inside [L, R]; ink inside the gap may be hidden text and stays evidence), keep the
+# best one if it explains most of the ink. Set EDGE_RECOVER = False to switch it off.
+EDGE_RECOVER = True
+EDGE_GLYPHS = {"right": ">)].,;:'\"!?", "left": "<([\"'"}
+EDGE_MIN_DARK = 3        # unexplained dark pixels next to the bar needed before trying
+EDGE_FIT_MAX = 0.35      # accept when the residual SSE <= this fraction of the SSE with nothing there
+EDGE_MIN_INSIDE = 0.6    # share of the glyph's ink that must fall in the bar-free region
+EDGE_SLACK = 0.75        # px a glyph's pen may reach into the gap (anchor rounding)
+EDGE_ADJ = 1.5           # px: a glyph this close to the gap pen becomes the kerning neighbour
+EDGE_STEP = 0.25         # px pen scan grid
+
+
+def recover_edge_glyphs(gray: np.ndarray, geom: dict, spec: FontSpec, base: int, left_pen: float | None,
+                        right_pen: float | None, runs=(), exclude=()) -> list[tuple[str, str, float, float]]:
+    """[(side, char, pen, residual ratio)] glyphs found in the bar-free strip (0.9 em) on each side of the
+    bar, at most one per side. geom: fit_bar output; runs: the visible runs already modelled
+    [(text, origin[, spec])]; exclude: page boxes to ignore (other lines, other bars)."""
+    H, W = gray.shape
+    size = float(spec.size_px)
+    wy0 = max(0, base - int(math.ceil(0.8125 * size)))
+    wy1 = min(H, base + int(math.ceil(0.3125 * size)) + 1)
+    bg = float(geom.get("bg") or 255.0)
+    black = float(geom.get("black") or 0.0)
+    if bg - black < 40 or wy1 <= wy0:
+        return []
+    span = int(math.ceil(0.9 * size))
+    pad = int(math.ceil(size))
+    q = spec.subpixel or 4
+    out = []
+    for side in ("left", "right"):
+        lim = left_pen if side == "left" else right_pen
+        if lim is None:          # no fitted pen: visible text cannot lie under the bar either
+            lim = float(geom["x0"]) if side == "left" else float(geom["x1"])
+        if side == "right":
+            a0 = int(math.ceil(geom["x1"]))
+            a1 = min(W, a0 + span)
+        else:
+            a1 = int(math.floor(geom["x0"]))
+            a0 = max(0, a1 - span)
+        if a1 - a0 < 2:
+            continue
+        c0, c1 = max(0, a0 - pad), min(W, a1 + pad)        # canvas wider than the region (ink share)
+        h, w = wy1 - wy0, c1 - c0
+        rs = slice(a0 - c0, a1 - c0)
+        static = np.zeros((h, w), np.float64)
+        for run in runs:
+            render_run(run[2] if len(run) > 2 else spec, run[0], run[1], base, static, c0, wy0)
+        obs = gray[wy0:wy1, a0:a1].astype(np.float64)
+        valid = np.ones_like(obs, bool)
+        for (x0, y0, x1, y1) in exclude:
+            ia0, ib0 = int(math.floor(x0)) - a0, int(math.floor(y0)) - wy0
+            ia1, ib1 = int(math.ceil(x1)) - a0, int(math.ceil(y1)) - wy0
+            valid[max(0, ib0):max(0, ib1), max(0, ia0):max(0, ia1)] = False
+
+        def gray_of(ink):
+            return bg - (bg - black) * ink[:, rs] / 255.0
+        pred0 = gray_of(static)
+        dark_t = bg - 0.5 * (bg - black)
+        dark = valid & (obs < dark_t) & (pred0 > dark_t)
+        if int(dark.sum()) < EDGE_MIN_DARK:
+            continue
+        e0 = float((((obs - pred0) ** 2) * valid).sum())
+        best = None
+        for ch in EDGE_GLYPHS[side]:
+            gids, adv, _ = _layout(ch, spec)
+            rel = np.concatenate([[0.0], np.cumsum(adv)])
+            tot = float(rel[-1])
+            if side == "right":
+                p_lo, p_hi = lim - EDGE_SLACK, float(a1)
+            else:
+                p_lo, p_hi = float(a0) - tot, lim + EDGE_SLACK - tot
+            for p in np.arange(p_lo, p_hi + 1e-9, max(1.0 / q, EDGE_STEP)):
+                alone = np.zeros((h, w), np.float64)
+                _place(spec, gids, _qpens(p + rel[:-1], q), base, alone, c0, wy0)
+                tot_ink = float(alone.sum())
+                if tot_ink <= 0 or float(alone[:, rs].sum()) < EDGE_MIN_INSIDE * tot_ink:
+                    continue
+                ink = 255.0 - (255.0 - static) * (255.0 - alone) / 255.0
+                e = float((((obs - gray_of(ink)) ** 2) * valid).sum())
+                if best is None or e < best[0]:
+                    best = (e, ch, float(p), ink)
+        if best is None or best[0] > EDGE_FIT_MAX * e0:
+            continue
+        left_over = valid & (obs < dark_t) & (gray_of(best[3]) > bg - 0.25 * (bg - black))
+        if int(left_over.sum()) > 1:
+            continue
+        out.append((side, best[1], round(best[2], 4), round(best[0] / e0, 4)))
+    return out
+
+
+def with_edge_glyphs(ctx: LineContext, gray: np.ndarray, geom: dict) -> LineContext:
+    """ctx with recovered edge glyphs added as visible runs (static layer, masked out of the score) and,
+    when one sits right at the gap pen, as the kerning neighbour."""
+    found = recover_edge_glyphs(gray, geom, ctx.spec, ctx.baseline, ctx.left_pen, ctx.right_pen,
+                                ctx.runs, ctx.exclude_boxes)
+    if not found:
+        return ctx
+    runs, lc, rc = list(ctx.runs), ctx.left_char, ctx.right_char
+    for side, ch, pen, _ in found:
+        runs.append((ch, pen, ctx.spec))
+        if side == "right" and ctx.right_pen is not None and pen - ctx.right_pen <= EDGE_ADJ:
+            rc = ch
+        if side == "left" and ctx.left_pen is not None:
+            end = pen + float(np.sum(_layout(ch, ctx.spec)[1]))
+            if ctx.left_pen - end <= EDGE_ADJ:
+                lc = ch
+    return replace(ctx, runs=runs, left_char=lc, right_char=rc, edge_glyphs=[f[:3] for f in found])
+
+
+METHOD = "pixels-v3"
 
 
 def is_bold(font: str | None) -> bool:

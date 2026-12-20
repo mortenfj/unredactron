@@ -219,3 +219,34 @@ def test_http_gate_with_renders(tmp_path):
     finally:
         srv.shutdown()
         srv.server_close()
+
+
+def test_ink_under_full_bar_cover_is_faint(tmp_path):
+    db = tmp_path / "c.db"
+    _make_cand_db(db)
+    _add_renders(db)
+    cov = np.zeros((WH, WW), np.uint8)
+    mid = (INK[0] + INK[2]) // 2
+    cov[:, :mid - WX0] = 255                       # left half of the ink block: fully hidden
+    con = sqlite3.connect(db)
+    con.execute("ALTER TABLE bar_render ADD COLUMN cov BLOB")
+    con.execute("UPDATE bar_render SET cov = ?", (_png(cov),))
+    con.commit()
+    con.close()
+    con = data.connect_ro(db)
+    png, info = overlay.overlay_png(con, SHA, 0, NV, 1, SCALE)
+    crop, tint = info["crop_box"], overlay.TEXT_RGBA[:3]
+    assert info["hidden_faint"] is True and "Faint ink" in info["note"]
+    assert _px(png, INK[0], INK[1] + 1, crop=crop) != tint          # hidden: faint blend over the bar
+    assert _px(png, INK[2] - 1, INK[1] + 1, crop=crop) == tint      # (partly) visible: full strength
+    # expected mode shows the prediction, no fading
+    _, ie = overlay.overlay_png(con, SHA, 0, NV, 1, SCALE, expected=True)
+    assert ie["hidden_faint"] is False
+    con.close()
+
+
+def test_render_without_cov_draws_full_strength(rdb):
+    con = data.connect_ro(rdb)
+    _, info = overlay.overlay_png(con, SHA, 0, NV, 1, SCALE)
+    assert info["hidden_faint"] is False and "full strength" in info["note"]
+    con.close()

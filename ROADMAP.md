@@ -415,7 +415,9 @@ for at least 90% of name redactions (coverage of the candidate set).
 - Pixels (pixels-v3, cand-v10): punctuation that touches a bar and was lost by the text layer (">", ".",
   ")") is recovered next to the bar (`evidence.pixels.recover_edge_glyphs`: glyph pens only outside the gap,
   so hidden text sticking out stays evidence) and joins the line context (static layer, kerning neighbour).
-  Before: unmodelled ink within 4 px of the bar on 188 of 556 rendered bars.
+  Before: unmodelled ink within 4 px of the bar on 188 of 556 rendered bars. Over the 599 ok bars it recovers
+  115 glyphs (> 55, < 38, ] 11, ) 4, ( 2, . 2, one each of ! " ;), 45 as the kerning neighbour; cand-v10 changed
+  the top candidate on 22 bars, tiers unchanged (Supported 50).
 - Owner review of 20 Supported bars: the viewer's Pillow drawing was a second renderer (0.3-1.5 px wider,
   pens off up to 2.6 px), so most complaints were the overlay, not the fit. The viewer now shows the
   scorer's own render (`candidates.renders`, table bar_render) with an "expected page" toggle; ink the bar

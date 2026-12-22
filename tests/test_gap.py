@@ -215,3 +215,35 @@ def test_word_gap_uses_the_lines_own_spacing():
     st = PageState(SimpleNamespace(words=words, page_no=0, gray=np.full((40, 200), 255, np.uint8)))
     assert st.word_gap(3) == 6.0
     assert st.word_gap(9) == 0.0
+
+
+def test_page_fit_does_not_depend_on_pages_fitted_before():
+    """A page's fonts, sizes and pens are the same in a fresh process and after other pages were fitted."""
+    import numpy as np
+    from render.autofit import DBPage, OWord, PageFitter, spec_for
+    from render.engine import ENGINES
+
+    def page(text, font, size, noise=0):
+        r = ENGINES["freetype"].render_line(text, spec_for(font, size), (10.0, 30))
+        gray = np.full((50, 420), 255.0)
+        h, w = r.coverage.shape
+        gray[r.top:r.top + h, r.left:r.left + w] *= 1.0 - r.coverage
+        if noise:   # a scan-like page that no font fits well
+            gray += np.random.default_rng(1).normal(0, noise, gray.shape)
+        gray = np.clip(np.round(gray), 0, 255).astype(np.uint8)
+        words, i = [], 0
+        for k, t in enumerate(text.split(" ")):
+            words.append(OWord(k, t, r.pens[i], 18, r.pens[i + len(t)], 36, 0))
+            i += len(t) + 1
+        return DBPage("", "", 0, gray, words, [], "DeviceGray")
+
+    def fit(p):
+        pf = PageFitter(p)
+        return pf.known_specs(), pf.fit_line(p.words)
+
+    targets = [page("Meeting with Harold tomorrow", "courier", 14.667),
+               page("Meeting with Harold tomorrow", "courier", 14.667, noise=40)]
+    before = [fit(p) for p in targets]
+    _, other = fit(page("Schedule for Quimby enclosed", "courier", 14.667))
+    assert other and other[0]["quality"] in ("exact", "good")   # the other page did teach a spec
+    assert [fit(p) for p in targets] == before

@@ -401,7 +401,7 @@ for at least 90% of name redactions (coverage of the candidate set).
 - Open: the sentence (context) evidence layer; uncertain bars re-gate (`gate/regate.py`, separate table,
   0 unsafe passes on 206 hand-labelled bars, ~1% yield) awaiting the full run and the owner's merge decision.
 
-**Status 2026-12-20 (cand-v8 .. cand-v10, owner spot checks):**
+**Status 2026-12-22 (cand-v8 .. cand-v11, owner spot checks):**
 - Gap: the column snap compares a lead with the line's own word spacing (justified lines were misread as a
   column start). On justified lines the stretched space is measured from the line's fitted pens
   (`gap.measure.line_space`) and taken out of the gap on both sides; `blanks()` honours the estimate's
@@ -418,10 +418,13 @@ for at least 90% of name redactions (coverage of the candidate set).
   Before: unmodelled ink within 4 px of the bar on 188 of 556 rendered bars. Over the 599 ok bars it recovers
   115 glyphs (> 55, < 38, ] 11, ) 4, ( 2, . 2, one each of ! " ;), 45 as the kerning neighbour; cand-v10 changed
   the top candidate on 22 bars, tiers unchanged (Supported 50).
-- Open (found 2026-12-21): line fits on poor pages depend on run order. `render.autofit.GLOBAL_SPECS` is a
-  process-wide prior learned from earlier pages, so the shard count changes fonts/gaps (v9 -> v10: 22 bars
-  changed font/size, 12 gaps by > 1 px, all poor-fit; 2 bars ok -> no_gap). Fix: a fixed corpus prior, a
-  test that a page's fit is independent of what was fitted before, then regenerate.
+- Line fits no longer depend on run order (cand-v11, 2026-12-22). `render.autofit` learned a process-wide prior
+  from earlier pages, so the shard count changed fonts and gaps. It now tries a fixed list, `CORPUS_SPECS` (the
+  four specs with the most exact/good words in the corpus fit). A test fits a page before and after another
+  one; on real pages, 59 bars computed in a sharded run and in separate per-document runs were identical. All
+  1,136 cleared bars regenerated: v10 -> v11 changed font/size on 36 bars, the gap by > 1 px on 25 and the top
+  candidate on 33, none of them on a line that fitted exact/good in v10. Supported stays 50; ok 599 (one bar
+  gained a gap, one lost it). This makes poor-fit lines reproducible, not more accurate.
 - Owner review of 20 Supported bars: the viewer's Pillow drawing was a second renderer (0.3-1.5 px wider,
   pens off up to 2.6 px), so most complaints were the overlay, not the fit. The viewer now shows the
   scorer's own render (`candidates.renders`, table bar_render) with an "expected page" toggle; ink the bar

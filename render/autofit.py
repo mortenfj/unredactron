@@ -33,7 +33,6 @@ import re
 import sqlite3
 import sys
 import time
-from collections import Counter
 from dataclasses import dataclass, replace
 from functools import lru_cache
 from pathlib import Path
@@ -367,7 +366,11 @@ def model_ink_width(spec: FontSpec, text: str) -> float:
 
 MAX_SEARCHES_PER_PAGE = 4
 FINE_HALF = 0.1875  # fine search half-width around the coarse quarter-pixel winner
-GLOBAL_SPECS: "Counter[tuple[str, float]]" = Counter()  # specs accepted so far in this process
+# Specs tried on every page after the page's own: the four with the most exact/good words in
+# data/render/corpus_fit.parquet (2026-12-19, 875 pages, 802 docs), most common first. Fixed on purpose:
+# learning them during a run made a page's fit depend on which pages the process had fitted before.
+CORPUS_SPECS: tuple[tuple[str, float], ...] = tuple(
+    k for k in (("times", 16.0), ("times", 17.333), ("tnr_bold", 16.0), ("calibri", 14.667)) if k[0] in FONTS)
 
 SEARCH_FONTS = ["times", "arial", "calibri", "times_bold", "arial_bold", "courier", "verdana",
                 "garamond", "century", "cambria_bold"] + [k for k in MS_FONTS if k in FONTS]
@@ -502,7 +505,7 @@ class PageFitter:
 
     def known_specs(self) -> list[tuple[str, float]]:
         order = [k for k, _ in sorted(self.page_specs.items(), key=lambda kv: -kv[1])]
-        order += [k for k, _ in GLOBAL_SPECS.most_common(4) if k not in order]
+        order += [k for k in CORPUS_SPECS if k not in order]
         if spec_key(DEFAULT_SPEC) not in order:
             order.append(spec_key(DEFAULT_SPEC))
         for f, sz in list(order[:3]):  # bold / regular counterparts of the main specs
@@ -640,7 +643,6 @@ class PageFitter:
             k = (r["font"], round(r["size_px"], 3))
             if r["quality"] in ("exact", "good"):
                 self.page_specs[k] = self.page_specs.get(k, 0) + r["n_words"]
-                GLOBAL_SPECS[k] += r["n_words"]
         return out
 
     def _row(self, ws, idxs, starts, rf: Fit, single: Fit | None, src, fits=None) -> dict:

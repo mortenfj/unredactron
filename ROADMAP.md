@@ -418,6 +418,10 @@ for at least 90% of name redactions (coverage of the candidate set).
   Before: unmodelled ink within 4 px of the bar on 188 of 556 rendered bars. Over the 599 ok bars it recovers
   115 glyphs (> 55, < 38, ] 11, ) 4, ( 2, . 2, one each of ! " ;), 45 as the kerning neighbour; cand-v10 changed
   the top candidate on 22 bars, tiers unchanged (Supported 50).
+- Open (found 2026-12-21): line fits on poor pages depend on run order. `render.autofit.GLOBAL_SPECS` is a
+  process-wide prior learned from earlier pages, so the shard count changes fonts/gaps (v9 -> v10: 22 bars
+  changed font/size, 12 gaps by > 1 px, all poor-fit; 2 bars ok -> no_gap). Fix: a fixed corpus prior, a
+  test that a page's fit is independent of what was fitted before, then regenerate.
 - Owner review of 20 Supported bars: the viewer's Pillow drawing was a second renderer (0.3-1.5 px wider,
   pens off up to 2.6 px), so most complaints were the overlay, not the fit. The viewer now shows the
   scorer's own render (`candidates.renders`, table bar_render) with an "expected page" toggle; ink the bar
